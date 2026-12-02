@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+.env*
+!.env.example
+.vercel/
+*.tsbuildinfo
+playwright-report/
+test-results/
+.taste-skill/
+.DS_Store
+*service-account*.json
+*credentials*.json
+*.pem
+*.p12
+*.pfx

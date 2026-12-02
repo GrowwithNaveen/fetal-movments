@@ -1,0 +1,195 @@
+import { QUADRANTS, type MovementEvent, type Session } from "../types";
+import { TrackerError } from "./errors";
+
+export const SESSION_HEADERS = ["session_id", "started_at", "completed_at", "total_kicks", "total_rotations", "upper_left_kicks", "upper_right_kicks", "lower_left_kicks", "lower_right_kicks", "upper_left_rotations", "upper_right_rotations", "lower_left_rotations", "lower_right_rotations"];
+export const EVENT_HEADERS = ["event_id", "session_id", "event_type", "quadrant", "recorded_at"];
+export type CellValue = string | number;
+export interface SheetTransport {
+  request<T>(path: string, method?: "GET" | "POST", body?: unknown): Promise<T>;
+}
+interface SheetInfo { properties: { sheetId: number; title: string } }
+interface ValuesResponse { valueRanges?: { values?: CellValue[][] }[] }
+type SheetRequest = Record<string, unknown>;
+
+function cells(values: CellValue[], formulas = false) {
+  return values.map((value) => ({ userEnteredValue: typeof value === "number" ? { numberValue: value } : formulas && value.startsWith("=") ? { formulaValue: value } : { stringValue: value } }));
+}
+function sameEvent(a: MovementEvent, b: MovementEvent) {
+  return a.id === b.id && a.sessionId === b.sessionId && a.type === b.type && a.quadrant === b.quadrant && a.recordedAt === b.recordedAt;
+}
+function parseEvent(row: CellValue[]): MovementEvent | null {
+  if (!row[0]) return null;
+  if (typeof row[0] !== "string" || typeof row[1] !== "string" || (row[2] !== "kick" && row[2] !== "rotation") || !QUADRANTS.includes(row[3] as never) || typeof row[4] !== "string" || !Number.isFinite(Date.parse(row[4]))) {
+    throw new TrackerError("A movement in your Google Sheet could not be read. Please check the Events tab.", "SHEET_DATA_INVALID", 503);
+  }
+  return { id: row[0], sessionId: row[1], type: row[2], quadrant: row[3] as MovementEvent["quadrant"], recordedAt: row[4] };
+}
+
+export class SheetsStore {
+  private schemaPromise: Promise<Record<"Sessions" | "Events", number>> | null = null;
+  private readonly mutations = new Map<string, Promise<void>>();
+  constructor(private readonly transport: SheetTransport) {}
+
+  private async withSessionLock<T>(id: string, work: () => Promise<T>): Promise<T> {
+    // Supplementary ordering within one server instance. Cross-instance retry
+    // idempotency is provided by the atomic Sheets append/deduplicate batch.
+    const previous = this.mutations.get(id) ?? Promise.resolve();
+    const result = previous.then(work);
+    const settled = result.then(() => {}, () => {});
+    this.mutations.set(id, settled);
+    try { return await result; } finally {
+      if (this.mutations.get(id) === settled) this.mutations.delete(id);
+    }
+  }
+
+  private async batch(requests: SheetRequest[]) {
+    await this.transport.request(":batchUpdate", "POST", { requests });
+  }
+
+  private async loadSchema(): Promise<Record<"Sessions" | "Events", number>> {
+    let metadata = await this.transport.request<{ sheets?: SheetInfo[] }>("?fields=sheets(properties(sheetId,title))");
+    const titles = new Set(metadata.sheets?.map((sheet) => sheet.properties.title));
+    const missing = (["Sessions", "Events"] as const).filter((title) => !titles.has(title));
+    if (missing.length) {
+      try {
+        await this.batch(missing.map((title) => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: title === "Sessions" ? 13 : 5, frozenRowCount: 1 } } } })));
+      } catch (error) {
+        // Another server may have created the tabs at the same time. Re-read
+        // before deciding whether initialization actually failed.
+        metadata = await this.transport.request<{ sheets?: SheetInfo[] }>("?fields=sheets(properties(sheetId,title))");
+        if (missing.some((title) => !metadata.sheets?.some((sheet) => sheet.properties.title === title))) throw error;
+      }
+      metadata = await this.transport.request<{ sheets?: SheetInfo[] }>("?fields=sheets(properties(sheetId,title))");
+    }
+    const ids = {} as Record<"Sessions" | "Events", number>;
+    for (const title of ["Sessions", "Events"] as const) {
+      const sheet = metadata.sheets?.find((entry) => entry.properties.title === title);
+      if (!sheet) throw new TrackerError("The tracking tabs could not be prepared. Please retry.", "SHEET_UNAVAILABLE", 503);
+      ids[title] = sheet.properties.sheetId;
+    }
+    const response = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:M&ranges=Events!A:E&valueRenderOption=UNFORMATTED_VALUE");
+    const requests: SheetRequest[] = [];
+    for (const [index, title] of (["Sessions", "Events"] as const).entries()) {
+      const rows = response.valueRanges?.[index]?.values ?? [];
+      const expected = title === "Sessions" ? SESSION_HEADERS : EVENT_HEADERS;
+      if (!rows.some((row) => row.some((value) => value !== ""))) {
+        requests.push({ updateCells: { start: { sheetId: ids[title], rowIndex: 0, columnIndex: 0 }, rows: [{ values: cells(expected) }], fields: "userEnteredValue" } });
+      } else if (expected.some((header, column) => rows[0]?.[column] !== header) || (rows[0]?.length ?? 0) > expected.length) {
+        throw new TrackerError(`The ${title} tab has different column headings. Please use a blank spreadsheet or restore the headings in the setup guide.`, "SHEET_SCHEMA_INVALID", 503);
+      }
+    }
+    if (requests.length) await this.batch(requests);
+    return ids;
+  }
+
+  private async schema() {
+    if (!this.schemaPromise) this.schemaPromise = this.loadSchema().catch((error) => { this.schemaPromise = null; throw error; });
+    return this.schemaPromise;
+  }
+
+  private async read() {
+    await this.schema();
+    const result = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:M&ranges=Events!A:E&valueRenderOption=UNFORMATTED_VALUE");
+    const sessionRows = result.valueRanges?.[0]?.values?.slice(1) ?? [];
+    const events = new Map<string, MovementEvent>();
+    for (const row of result.valueRanges?.[1]?.values?.slice(1) ?? []) {
+      const event = parseEvent(row);
+      if (event && !events.has(event.id)) events.set(event.id, event);
+    }
+    const sessions = new Map<string, { session: Session; rowIndex: number }>();
+    sessionRows.forEach((row, index) => {
+      if (!row[0]) return;
+      const id = String(row[0]);
+      if (sessions.has(id)) return;
+      if (typeof row[1] !== "string" || !Number.isFinite(Date.parse(row[1])) || (row[2] && !Number.isFinite(Date.parse(String(row[2]))))) {
+        throw new TrackerError("A session in your Google Sheet could not be read. Please check the Sessions tab.", "SHEET_DATA_INVALID", 503);
+      }
+      sessions.set(id, { rowIndex: index + 1, session: { id, startedAt: row[1], completedAt: row[2] ? String(row[2]) : null, events: [] } });
+    });
+    for (const event of events.values()) sessions.get(event.sessionId)?.session.events.push(event);
+    for (const { session } of sessions.values()) session.events.sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt));
+    return { sessions, events };
+  }
+
+  private async appendUnique(title: "Sessions" | "Events", values: CellValue[], formulas = false) {
+    const ids = await this.schema();
+    // One atomic batch: a response lost in transit can safely be retried on any
+    // server. Sheets retains the first UUID row and removes later duplicates.
+    // There is no read-before-append-only idempotency assumption or process lock.
+    await this.batch([
+      { appendCells: { sheetId: ids[title], rows: [{ values: cells(values, formulas) }], fields: "userEnteredValue" } },
+      { deleteDuplicates: { range: { sheetId: ids[title], startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? 13 : 5 }, comparisonColumns: [{ sheetId: ids[title], dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
+    ]);
+  }
+
+  async listSessions(): Promise<Session[]> {
+    const { sessions } = await this.read();
+    return Array.from(sessions.values(), (entry) => entry.session).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  }
+
+  async getSession(id: string): Promise<Session> {
+    const entry = (await this.read()).sessions.get(id);
+    if (!entry) throw new TrackerError("This session could not be found. Please retry.", "SESSION_NOT_FOUND", 404);
+    return entry.session;
+  }
+
+  private summaryFormulas(id: string): string[] {
+    const total = (type: string, quadrant?: string) => `=COUNTIFS(Events!B2:B,"${id}",Events!C2:C,"${type}"${quadrant ? `,Events!D2:D,"${quadrant}"` : ""})`;
+    return [total("kick"), total("rotation"), ...QUADRANTS.map((quadrant) => total("kick", quadrant)), ...QUADRANTS.map((quadrant) => total("rotation", quadrant))];
+  }
+
+  async createSession(id: string, startedAt: string): Promise<Session> {
+    return this.withSessionLock(id, () => this.createSessionUnlocked(id, startedAt));
+  }
+
+  private async createSessionUnlocked(id: string, startedAt: string): Promise<Session> {
+    const existing = (await this.read()).sessions.get(id)?.session;
+    if (existing) {
+      if (existing.startedAt !== startedAt) throw new TrackerError("This session identifier is already in use. Please retry.", "ID_CONFLICT", 409);
+      return existing;
+    }
+    await this.appendUnique("Sessions", [id, startedAt, "", ...this.summaryFormulas(id)], true);
+    const session = await this.getSession(id);
+    if (session.startedAt !== startedAt) throw new TrackerError("This session identifier is already in use. Please retry.", "ID_CONFLICT", 409);
+    return session;
+  }
+
+  async recordEvent(event: MovementEvent): Promise<MovementEvent> {
+    return this.withSessionLock(event.sessionId, () => this.recordEventUnlocked(event));
+  }
+
+  private async recordEventUnlocked(event: MovementEvent): Promise<MovementEvent> {
+    const initial = await this.read();
+    const existing = initial.events.get(event.id);
+    if (existing) {
+      if (!sameEvent(existing, event)) throw new TrackerError("This movement identifier is already in use. Please retry.", "ID_CONFLICT", 409);
+      return existing;
+    }
+    const session = initial.sessions.get(event.sessionId)?.session;
+    if (!session) throw new TrackerError("The session has not been saved yet. Please retry.", "SESSION_NOT_FOUND", 404);
+    if (session.completedAt) throw new TrackerError("This session is already complete. Your pending movement is still on this device.", "SESSION_COMPLETED", 409);
+    if (Date.parse(event.recordedAt) < Date.parse(session.startedAt)) throw new TrackerError("This movement was recorded before the session began.", "INVALID_RECORD");
+    await this.appendUnique("Events", [event.id, event.sessionId, event.type, event.quadrant, event.recordedAt]);
+    const canonical = (await this.read()).events.get(event.id);
+    if (!canonical) throw new TrackerError("The movement has not been confirmed yet. Please retry.", "SAVE_UNCONFIRMED", 503);
+    if (!sameEvent(canonical, event)) throw new TrackerError("This movement identifier is already in use. Please retry.", "ID_CONFLICT", 409);
+    return canonical;
+  }
+
+  async completeSession(id: string, completedAt: string): Promise<Session> {
+    return this.withSessionLock(id, () => this.completeSessionUnlocked(id, completedAt));
+  }
+
+  private async completeSessionUnlocked(id: string, completedAt: string): Promise<Session> {
+    const entry = (await this.read()).sessions.get(id);
+    if (!entry) throw new TrackerError("This session could not be found. Please retry.", "SESSION_NOT_FOUND", 404);
+    if (entry.session.completedAt) return entry.session;
+    const latestEvent = Math.max(Date.parse(entry.session.startedAt), ...entry.session.events.map((event) => Date.parse(event.recordedAt)));
+    if (Date.parse(completedAt) < latestEvent) throw new TrackerError("The completion time is before a recorded movement. Please check your device’s clock.", "INVALID_RECORD");
+    const ids = await this.schema();
+    // Formula totals remain linked to Events, so a movement already in flight
+    // from another tab cannot leave the spreadsheet summary with stale counts.
+    await this.batch([{ updateCells: { start: { sheetId: ids.Sessions, rowIndex: entry.rowIndex, columnIndex: 2 }, rows: [{ values: cells([completedAt, ...this.summaryFormulas(id)], true) }], fields: "userEnteredValue" } }]);
+    return this.getSession(id);
+  }
+}
