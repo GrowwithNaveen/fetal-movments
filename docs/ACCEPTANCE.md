@@ -96,7 +96,7 @@ The following items have been checked in the source; browser and live persistenc
 
 - [x] Welcome addresses Sowmya.
 - [x] Only welcome/tracking, summary, and history views are present.
-- [x] The exact supplied maternity-care note appears in the shared footer on every view.
+- [x] The marked medical-note footer was removed from every app view following the user's review.
 - [x] No thresholds, movement targets, health assessments, timers, or extra features are introduced.
 - [x] Production records use Google Sheets; browser storage is a recovery mechanism.
 - [x] Credentials are server-only environment variables; `.env.local` and downloaded key material must remain out of Git.

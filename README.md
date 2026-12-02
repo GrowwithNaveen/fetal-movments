@@ -11,7 +11,7 @@ Source repository: [GrowwithNaveen/fetal-movments](https://github.com/GrowwithNa
 - Session completion and summaries, a history chart, and previous session records.
 - Google Sheets storage through server routes, with service-account credentials kept on the server.
 - A temporary browser recovery queue for unsaved movements, refresh recovery, and clear sync/error states.
-- The supplied maternity-care note on every view. No movement targets, medical assessments, accounts, or reminders.
+- Personal record-keeping without movement targets, medical assessments, accounts, or reminders.
 
 ## Run locally
 

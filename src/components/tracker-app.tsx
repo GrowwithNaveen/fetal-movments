@@ -74,6 +74,5 @@ export function TrackerApp() {
         <button className="primary-button" disabled={tracker.readOnly || !!tracker.storageError} onClick={tracker.session ? () => setView("tracking") : startNewSession}>{tracker.session ? "Return to Current Session" : "Start New Session"}<Heart size={18} /></button>
       </div>}
     </main>
-    <footer className="safety-note"><Heart size={14} strokeWidth={1.6} /><p>This tracker is for personal record-keeping and does not replace guidance from your maternity care team. Contact your maternity care team promptly if you notice reduced or changed movements. Do not wait for the app to assess them.</p></footer>
   </div>;
 }

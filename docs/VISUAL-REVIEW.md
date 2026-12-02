@@ -2,6 +2,8 @@
 
 GATE: OPEN 15 (rounds used up)
 
+Historical audit: the findings below were captured before the user's subsequent request to remove the medical-note footer. That shared footer has now been removed from the app; footer-specific findings below describe the earlier version.
+
 The compact tracker follows the supplied app brief. The general presentation checker still reports 15 layout-template findings because it expects full-screen marketing sections and a wide desktop grid. These were reviewed and retained to preserve the requested centered, mobile-like app and visible safety note. The checker’s contrast and keyboard-focus findings were corrected. No tool or checker source was changed.
 
 ## Open layout-template findings

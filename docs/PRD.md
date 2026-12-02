@@ -28,4 +28,4 @@ Verify tap / hold / cancellation / quadrant assignment, immediate counts, refres
 
 Compact centered app; warm cream background, peach illustration, apricot primary action, powder-blue rotations and muted coral kicks. Friendly rounded typography. Small, purposeful entrance and interaction pulses with reduced-motion support. The belly is the main visual, with no unrelated marketing sections or stock imagery.
 
-Voice: personal, gentle and concrete; use the supplied welcome and safety copy. The safety note remains visible on every view.
+Voice: personal, gentle and concrete; use the supplied welcome copy. Following the user's review, the medical-note footer is removed from the app's views.
