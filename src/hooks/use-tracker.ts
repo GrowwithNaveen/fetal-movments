@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MovementType, Quadrant, Session } from "@/lib/types";
+import { isSessionIntensity, type MovementType, type Quadrant, type Session, type SessionIntensity } from "@/lib/types";
 import {
   RECOVERY_KEY, acknowledgeEvent, addMovement, createRecovery, hasPendingRecovery,
-  isMovement, isSession, mergeRemoteSession, parseRecovery, pendingEvents, type Recovery
+  isMovement, isSession, mergeRemoteSession, parseRecovery, pendingEvents, requestCompletion, assertCompletionIntensity, type Recovery
 } from "@/lib/recovery";
 
 const LOCK_NAME = "baby-movement-tracker:active-session";
@@ -113,6 +113,7 @@ export function useTracker() {
         if (!mountedRef.current || !ownsLock()) break;
         current = recoveryRef.current;
         if (!current || current.session.id !== response.session.id) break;
+        if (response.session.completedAt) assertCompletionIntensity(current, response.session);
         current = mergeRemoteSession(current, response.session);
         if (!persist(current)) break;
 
@@ -142,7 +143,7 @@ export function useTracker() {
 
         current = recoveryRef.current;
         if (current && ownsLock() && current.completionRequestedAt && pendingEvents(current).length === 0) {
-          const result = await api<{ session: Session }>(`/api/sessions/${encodeURIComponent(current.session.id)}/complete`, { completedAt: current.completionRequestedAt });
+          const result = await api<{ session: Session }>(`/api/sessions/${encodeURIComponent(current.session.id)}/complete`, { completedAt: current.completionRequestedAt, ...(isSessionIntensity(current.session.intensity) ? { intensity: current.session.intensity } : {}) });
           if (!isSession(result.session) || result.session.id !== current.session.id || !result.session.completedAt) {
             throw new Error("We couldn’t confirm your summary yet. Your session is still kept on this device.");
           }
@@ -150,6 +151,7 @@ export function useTracker() {
           // the recovery record can be removed.
           const confirmed = new Set(result.session.events.map(event => event.id));
           if (current.session.events.some(event => !confirmed.has(event.id))) throw new Error("Your summary hasn’t confirmed every movement yet. Please retry saving.");
+          assertCompletionIntensity(current, result.session);
           if (mountedRef.current && ownsLock()) finish(result.session);
         }
       } while (rerunRef.current && recoveryRef.current && ownsLock());
@@ -283,12 +285,17 @@ export function useTracker() {
     return true;
   }, [ownsLock, persist]);
 
-  const completeSession = useCallback(async () => {
+  const completeSession = useCallback(async (intensity?: SessionIntensity) => {
     const current = recoveryRef.current;
     if (!current || !ownsLock()) return;
-    if (current.completionRequestedAt || persist({ ...current, completionRequestedAt: new Date().toISOString() })) {
-      await syncRef.current();
+    if (!current.completionRequestedAt) {
+      if (!isSessionIntensity(intensity)) {
+        setError("Choose an intensity from 1 to 3 before saving your session.");
+        return;
+      }
+      if (!persist(requestCompletion(current, intensity, new Date().toISOString()))) return;
     }
+    await syncRef.current();
   }, [ownsLock, persist]);
 
   const retrySync = useCallback(async () => {

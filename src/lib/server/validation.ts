@@ -1,7 +1,13 @@
-import { QUADRANTS, type MovementEvent } from "../types";
+import { QUADRANTS, isSessionIntensity, type MovementEvent, type SessionIntensity } from "../types";
 import { TrackerError } from "./errors";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export function validateIntensity(value: unknown): SessionIntensity | undefined {
+  // Missing values support retries from clients/recovery records predating intensity.
+  if (value === undefined) return undefined;
+  if (!isSessionIntensity(value)) throw new TrackerError("Choose an intensity from 1 to 3 before saving your session.", "INVALID_RECORD");
+  return value;
+}
 export function validateId(value: unknown): string {
   if (typeof value !== "string" || !UUID.test(value)) {
     throw new TrackerError("This record has an invalid identifier. Please try again.", "INVALID_RECORD");

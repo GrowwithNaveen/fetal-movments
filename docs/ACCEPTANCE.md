@@ -2,6 +2,24 @@
 
 This file distinguishes implemented behaviour from verification. The configured service account now has Editor access to the Google Sheet. Live authentication, movement writes, evaluated spreadsheet totals, completed-session reads, and history have been verified against the real spreadsheet.
 
+## Personal greeting and session intensity — 2 December 2026
+
+The local header now says **Hi, Sowmya!** with **Let’s track your little one.** below it; the previous brand mark and duplicated welcome heading are removed. During tracking, the secondary line asks where the movement was felt. An original baby-in-orbit SVG replaces the generic rotation arrow in the guide, region counts, and visual feedback.
+
+**Done for now** opens a required, initially unselected intensity choice: **1 — Gentle**, **2 — Moderate**, or **3 — Strong**. Footprint icons gain motion arcs and stronger peach accents. **Save session** is disabled until a rating is selected. **Keep tracking** or Escape cancels without changing movements; keyboard focus stays within the chooser and returns to Done after cancellation. The subjective rating appears in summary and history.
+
+The completion rating is written to recovery storage before any completion request. It survives refresh, remote merges, failed saves, and retries. Recovery is cleared only after the server confirms both the events and chosen rating. Sheets safely adds trailing column N, **intensity**, while preserving existing A:M values/formulas and the Events schema. Legacy sessions remain readable; older clients and pending completion requests without a rating remain supported. Conflicting headings/data are rejected instead of overwritten. Schema and persistence tests use isolated transports; no live test records were added for this change.
+
+## Illustration and feedback revision — 2 December 2026
+
+The user approved publishing this revision to GitHub while retaining Google Sheets. It replaces the original diagram with a hand-drawn belly and cradling hands, removes visible anatomy labels, and shows regional icon counts. The centered **Start session** button is the only way to begin a new session; existing unfinished sessions are recovered. Summary and history retain the original recorded-event calculation.
+
+Typography uses self-hosted Nunito at weights 400–700: 26px main heading, 14px gesture instructions, 20px region counts, 28px global numbers with 15px labels, and 17px button text. Small-screen adjustments keep the instructions at 14px. Illustration outlines are thinner and softer than text; kick and rotation icons use darker coral and blue for clarity.
+
+Accepted kicks use one soft note and a short vibration; rotations use two notes and a distinct short vibration pattern. Sound is unlocked by a user gesture. The speaker button remembers the sound preference independently of recovery data. Muting leaves vibration enabled; unavailable or blocked feedback cannot prevent tracking or saving. Actual speaker loudness and physical vibration still need checking on the user's phone; vibration is not available in every browser/device.
+
+Current local checks include 97 unit tests, TypeScript, a successful production build, and 16 browser scenarios. Added browser checks cover the inert pre-start belly, centered start control, hidden position labels, distinct sound/haptics after accepted movements, remembered mute, optional API failures, and session intensity. Saving/retry, refresh recovery, completion, mouse/touch/keyboard, cancellation, history, and multi-tab ownership remain covered. Browser checks intercept API requests with test-only fixtures; this revision does not add test records to the live sheet. See [VISUAL-REVIEW.md](VISUAL-REVIEW.md) for the visual audit and retained compact-app exceptions.
+
 ## Live verification — 2 December 2026
 
 - All three required environment values are loaded by the local app.
@@ -26,18 +44,18 @@ The unit, TypeScript, build, and browser checks below passed. Browser scenarios 
 | Check | Status | Evidence |
 | --- | --- | --- |
 | TypeScript | Passed | `npm run typecheck` |
-| Recovery tests | Passed | 7 tests: refresh round-trip, pending/remote merge, lost acknowledgement, invalid acknowledgement, completion guard, corrupt recovery, and wrong-session rejection |
-| Backend tests | Passed | 13 tests; includes duplicate retries across independent store instances, lost acknowledgements, validation, and local completion serialization |
+| Recovery tests | Passed | 10 tests, including pending intensity round-trip/merge, confirmation safeguards, legacy recovery, and the original movement recovery checks |
+| Backend tests | Passed | 18 tests, including additive schema migration, intensity persistence/validation, duplicate retries, lost acknowledgements, and completion serialization |
 | Origin validation tests | Passed | 33 tests, including the normalized-host regression, HTTPS/ports/IPv6, and rejected cross-site or spoofed origins |
 | Credential and connection tests | Passed | 26 tests for pasted key formats, safe key validation, and distinct sign-in/network/timeout/access errors; generated test keys and mocked network only |
-| Full unit test suite | Passed | `npm test` — 79 tests: 13 backend, 7 recovery, 33 origin validation, and 26 credential/connection checks |
-| Browser interaction tests | Passed | `npm run test:e2e` — 11 scenarios using test-only HTTP fixtures, including mouse, touch, keyboard, recovery, history, and tab ownership |
+| Full unit test suite | Passed | `npm test` — 97 tests, including eight new intensity schema/persistence/recovery checks |
+| Browser interaction tests | Passed | `npm run test:e2e` — 16 scenarios using test-only HTTP fixtures, including required/cancellable intensity, rating retry/refresh, start state, sound/haptics, gestures, recovery, history, and tab ownership |
 | Production build | Passed | `npm run build` — Next.js 16.4.6 |
 | Responsive overflow checks | Passed | Browser checks at 320, 390, 768, and 1440 px widths |
-| Final compact-layout visual review | Passed | Inspected welcome, tracking, summary, and history screenshots; complete 11-scenario run passed after compaction |
-| Final production browser checks | Passed | Summary/new-session/history flow and touch/responsive scenario both passed against `next start` after the final wording and contrast changes |
-| Production performance | Passed with a warning | 0 failures at 390/1440 px; approximately 343 KiB transfer, no long tasks or broken requests; parsed JavaScript size warning retained |
-| Presentation-template audit | Reviewed exceptions | 15 marketing-layout findings retained to preserve the requested compact app; contrast/focus findings corrected. Details in [VISUAL-REVIEW.md](VISUAL-REVIEW.md) |
+| Final compact-layout visual review | Passed | Inspected welcome, tracking, summary, and history screenshots, including the approved illustration and revised typography |
+| Final production browser checks | Passed | All 16 scenarios passed against `next start`, including required intensity, keyboard wrapping/cancellation, refresh/retry, and saved summary/history |
+| Production performance | Passed with a warning | 0 failures at 390/1440 px; approximately 331–332 KiB transfer, no long tasks or broken requests, layout shift 0.000; parsed JavaScript size warning retained |
+| Presentation-template audit | Reviewed exceptions | 9 presentation/copy findings retained for the approved compact app and personal greeting; start-screen contrast, font loading, focus, collision, and touch-size checks pass. Details in [VISUAL-REVIEW.md](VISUAL-REVIEW.md) |
 
 ## Local HTTP smoke checks
 
@@ -58,7 +76,7 @@ The checks below passed in browser fixtures and source review. Live storage veri
 - [x] A cancelled or dragged gesture does not record an accidental movement.
 - [x] Touch and mouse interactions update the counts; feedback follows a successful recovery write.
 - [x] Keyboard kick/hold controls work and have accessible labels.
-- [x] Anatomical right is on the viewer’s left, with clear labels.
+- [x] Anatomical right is on the viewer’s left; position names remain available to assistive technology while the visible diagram uses icons.
 - [x] Totals and quadrant counts use the same recorded-event calculation.
 - [x] Refresh restores an active session and pending movements.
 - [x] Save failures remain visible and pending records survive retry.
@@ -95,10 +113,11 @@ The checks below passed in browser fixtures and source review. Live storage veri
 
 The following items have been checked in the source; browser and live persistence checks are listed separately above.
 
-- [x] Welcome addresses Sowmya.
+- [x] The header welcomes Sowmya and replaces the old brand row and separate welcome heading.
+- [x] A required visual 1–3 session intensity choice appears before completing a new session and remains visible in its saved summary/history.
 - [x] Only welcome/tracking, summary, and history views are present.
 - [x] The marked medical-note footer was removed from every app view following the user's review.
 - [x] No thresholds, movement targets, health assessments, timers, or extra features are introduced.
 - [x] Production records use Google Sheets; browser storage is a recovery mechanism.
 - [x] Credentials are server-only environment variables; `.env.local` and downloaded key material must remain out of Git.
-- [x] Source publication is authorised following review. Vercel deployment remains a separate next step.
+- [x] The user approved publishing the latest illustration, feedback, welcome, and intensity revision to GitHub. Google Sheets remains the backend; no Supabase or public-account implementation is included.

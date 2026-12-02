@@ -1,13 +1,14 @@
-import { QUADRANTS, type MovementEvent, type Session } from "../types";
+import { QUADRANTS, isSessionIntensity, type MovementEvent, type Session, type SessionIntensity } from "../types";
 import { TrackerError } from "./errors";
 
-export const SESSION_HEADERS = ["session_id", "started_at", "completed_at", "total_kicks", "total_rotations", "upper_left_kicks", "upper_right_kicks", "lower_left_kicks", "lower_right_kicks", "upper_left_rotations", "upper_right_rotations", "lower_left_rotations", "lower_right_rotations"];
+export const LEGACY_SESSION_HEADERS = ["session_id", "started_at", "completed_at", "total_kicks", "total_rotations", "upper_left_kicks", "upper_right_kicks", "lower_left_kicks", "lower_right_kicks", "upper_left_rotations", "upper_right_rotations", "lower_left_rotations", "lower_right_rotations"];
+export const SESSION_HEADERS = [...LEGACY_SESSION_HEADERS, "intensity"];
 export const EVENT_HEADERS = ["event_id", "session_id", "event_type", "quadrant", "recorded_at"];
 export type CellValue = string | number;
 export interface SheetTransport {
   request<T>(path: string, method?: "GET" | "POST", body?: unknown): Promise<T>;
 }
-interface SheetInfo { properties: { sheetId: number; title: string } }
+interface SheetInfo { properties: { sheetId: number; title: string; gridProperties?: { columnCount?: number } } }
 interface ValuesResponse { valueRanges?: { values?: CellValue[][] }[] }
 type SheetRequest = Record<string, unknown>;
 
@@ -47,19 +48,20 @@ export class SheetsStore {
   }
 
   private async loadSchema(): Promise<Record<"Sessions" | "Events", number>> {
-    let metadata = await this.transport.request<{ sheets?: SheetInfo[] }>("?fields=sheets(properties(sheetId,title))");
+    const metadataPath = "?fields=sheets(properties(sheetId,title,gridProperties(columnCount)))";
+    let metadata = await this.transport.request<{ sheets?: SheetInfo[] }>(metadataPath);
     const titles = new Set(metadata.sheets?.map((sheet) => sheet.properties.title));
     const missing = (["Sessions", "Events"] as const).filter((title) => !titles.has(title));
     if (missing.length) {
       try {
-        await this.batch(missing.map((title) => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: title === "Sessions" ? 13 : 5, frozenRowCount: 1 } } } })));
+        await this.batch(missing.map((title) => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: title === "Sessions" ? 14 : 5, frozenRowCount: 1 } } } })));
       } catch (error) {
         // Another server may have created the tabs at the same time. Re-read
         // before deciding whether initialization actually failed.
-        metadata = await this.transport.request<{ sheets?: SheetInfo[] }>("?fields=sheets(properties(sheetId,title))");
+        metadata = await this.transport.request<{ sheets?: SheetInfo[] }>(metadataPath);
         if (missing.some((title) => !metadata.sheets?.some((sheet) => sheet.properties.title === title))) throw error;
       }
-      metadata = await this.transport.request<{ sheets?: SheetInfo[] }>("?fields=sheets(properties(sheetId,title))");
+      metadata = await this.transport.request<{ sheets?: SheetInfo[] }>(metadataPath);
     }
     const ids = {} as Record<"Sessions" | "Events", number>;
     for (const title of ["Sessions", "Events"] as const) {
@@ -67,15 +69,27 @@ export class SheetsStore {
       if (!sheet) throw new TrackerError("The tracking tabs could not be prepared. Please retry.", "SHEET_UNAVAILABLE", 503);
       ids[title] = sheet.properties.sheetId;
     }
-    const response = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:M&ranges=Events!A:E&valueRenderOption=UNFORMATTED_VALUE");
+    // Read each used tab before upgrading: an unlabelled/foreign column must not
+    // be overwritten, and a legacy tab may have only thirteen physical columns.
+    const response = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions&ranges=Events&valueRenderOption=UNFORMATTED_VALUE");
     const requests: SheetRequest[] = [];
     for (const [index, title] of (["Sessions", "Events"] as const).entries()) {
       const rows = response.valueRanges?.[index]?.values ?? [];
       const expected = title === "Sessions" ? SESSION_HEADERS : EVENT_HEADERS;
+      const columnCount = metadata.sheets?.find((sheet) => sheet.properties.title === title)?.properties.gridProperties?.columnCount;
+      if (columnCount !== undefined && columnCount < expected.length) {
+        requests.push({ appendDimension: { sheetId: ids[title], dimension: "COLUMNS", length: expected.length - columnCount } });
+      }
       if (!rows.some((row) => row.some((value) => value !== ""))) {
         requests.push({ updateCells: { start: { sheetId: ids[title], rowIndex: 0, columnIndex: 0 }, rows: [{ values: cells(expected) }], fields: "userEnteredValue" } });
+      } else if (title === "Sessions" && LEGACY_SESSION_HEADERS.every((header, column) => rows[0]?.[column] === header) &&
+        (rows[0]?.[13] === undefined || rows[0][13] === "") && !rows.some((row) => row.slice(13).some((value) => value !== ""))) {
+        // Add only N1. Earlier headers, all existing sessions and formulas stay intact.
+        requests.push({ updateCells: { start: { sheetId: ids.Sessions, rowIndex: 0, columnIndex: 13 }, rows: [{ values: cells(["intensity"]) }], fields: "userEnteredValue" } });
       } else if (expected.some((header, column) => rows[0]?.[column] !== header) || (rows[0]?.length ?? 0) > expected.length) {
         throw new TrackerError(`The ${title} tab has different column headings. Please use a blank spreadsheet or restore the headings in the setup guide.`, "SHEET_SCHEMA_INVALID", 503);
+      } else if (rows.some((row) => row.slice(expected.length).some((value) => value !== ""))) {
+        throw new TrackerError(`The ${title} tab has data outside the expected columns. Please keep those columns before checking the setup guide.`, "SHEET_SCHEMA_INVALID", 503);
       }
     }
     if (requests.length) await this.batch(requests);
@@ -89,7 +103,7 @@ export class SheetsStore {
 
   private async read() {
     await this.schema();
-    const result = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:M&ranges=Events!A:E&valueRenderOption=UNFORMATTED_VALUE");
+    const result = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:N&ranges=Events!A:E&valueRenderOption=UNFORMATTED_VALUE");
     const sessionRows = result.valueRanges?.[0]?.values?.slice(1) ?? [];
     const events = new Map<string, MovementEvent>();
     for (const row of result.valueRanges?.[1]?.values?.slice(1) ?? []) {
@@ -104,7 +118,10 @@ export class SheetsStore {
       if (typeof row[1] !== "string" || !Number.isFinite(Date.parse(row[1])) || (row[2] && !Number.isFinite(Date.parse(String(row[2]))))) {
         throw new TrackerError("A session in your Google Sheet could not be read. Please check the Sessions tab.", "SHEET_DATA_INVALID", 503);
       }
-      sessions.set(id, { rowIndex: index + 1, session: { id, startedAt: row[1], completedAt: row[2] ? String(row[2]) : null, events: [] } });
+      if (row[13] !== undefined && row[13] !== "" && !isSessionIntensity(row[13])) {
+        throw new TrackerError("A session intensity in your Google Sheet could not be read. Please use a number from 1 to 3 in the intensity column.", "SHEET_DATA_INVALID", 503);
+      }
+      sessions.set(id, { rowIndex: index + 1, session: { id, startedAt: row[1], completedAt: row[2] ? String(row[2]) : null, ...(isSessionIntensity(row[13]) ? { intensity: row[13] } : {}), events: [] } });
     });
     for (const event of events.values()) sessions.get(event.sessionId)?.session.events.push(event);
     for (const { session } of sessions.values()) session.events.sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt));
@@ -118,7 +135,7 @@ export class SheetsStore {
     // There is no read-before-append-only idempotency assumption or process lock.
     await this.batch([
       { appendCells: { sheetId: ids[title], rows: [{ values: cells(values, formulas) }], fields: "userEnteredValue" } },
-      { deleteDuplicates: { range: { sheetId: ids[title], startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? 13 : 5 }, comparisonColumns: [{ sheetId: ids[title], dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
+      { deleteDuplicates: { range: { sheetId: ids[title], startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? 14 : 5 }, comparisonColumns: [{ sheetId: ids[title], dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
     ]);
   }
 
@@ -148,7 +165,7 @@ export class SheetsStore {
       if (existing.startedAt !== startedAt) throw new TrackerError("This session identifier is already in use. Please retry.", "ID_CONFLICT", 409);
       return existing;
     }
-    await this.appendUnique("Sessions", [id, startedAt, "", ...this.summaryFormulas(id)], true);
+    await this.appendUnique("Sessions", [id, startedAt, "", ...this.summaryFormulas(id), ""], true);
     const session = await this.getSession(id);
     if (session.startedAt !== startedAt) throw new TrackerError("This session identifier is already in use. Please retry.", "ID_CONFLICT", 409);
     return session;
@@ -176,11 +193,12 @@ export class SheetsStore {
     return canonical;
   }
 
-  async completeSession(id: string, completedAt: string): Promise<Session> {
-    return this.withSessionLock(id, () => this.completeSessionUnlocked(id, completedAt));
+  async completeSession(id: string, completedAt: string, intensity?: SessionIntensity): Promise<Session> {
+    if (intensity !== undefined && !isSessionIntensity(intensity)) throw new TrackerError("Choose an intensity from 1 to 3 before saving your session.", "INVALID_RECORD");
+    return this.withSessionLock(id, () => this.completeSessionUnlocked(id, completedAt, intensity));
   }
 
-  private async completeSessionUnlocked(id: string, completedAt: string): Promise<Session> {
+  private async completeSessionUnlocked(id: string, completedAt: string, intensity?: SessionIntensity): Promise<Session> {
     const entry = (await this.read()).sessions.get(id);
     if (!entry) throw new TrackerError("This session could not be found. Please retry.", "SESSION_NOT_FOUND", 404);
     if (entry.session.completedAt) return entry.session;
@@ -189,7 +207,7 @@ export class SheetsStore {
     const ids = await this.schema();
     // Formula totals remain linked to Events, so a movement already in flight
     // from another tab cannot leave the spreadsheet summary with stale counts.
-    await this.batch([{ updateCells: { start: { sheetId: ids.Sessions, rowIndex: entry.rowIndex, columnIndex: 2 }, rows: [{ values: cells([completedAt, ...this.summaryFormulas(id)], true) }], fields: "userEnteredValue" } }]);
+    await this.batch([{ updateCells: { start: { sheetId: ids.Sessions, rowIndex: entry.rowIndex, columnIndex: 2 }, rows: [{ values: cells([completedAt, ...this.summaryFormulas(id), intensity ?? ""], true) }], fields: "userEnteredValue" } }]);
     return this.getSession(id);
   }
 }

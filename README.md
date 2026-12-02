@@ -1,14 +1,18 @@
 # Baby Movement Tracker
 
-A small, mobile-first tracker for Sowmya to record kicks and rotations by touching a four-quadrant belly illustration. Google Sheets persistence has been verified locally. Vercel deployment is the next setup step.
+A small, mobile-first tracker for Sowmya to record kicks and rotations by touching a belly illustration. Google Sheets remains the backend. This version includes the approved hand-drawn interface, movement feedback, and session intensity.
 
 Source repository: [GrowwithNaveen/fetal-movments](https://github.com/GrowwithNaveen/fetal-movments).
 
 ## What is included
 
-- Personal welcome and one-handed movement recording: tap for a kick; hold for 550 ms for a rotation.
-- Immediate session totals and quadrant counts, with anatomical left/right labels.
+- A centered **Start session** action over a hand-drawn belly; recording begins only after starting. An existing unfinished session is recovered instead of being reset.
+- One-handed movement recording: tap for a kick; hold for 550 ms for a rotation.
+- A personal header greeting and an original baby-in-orbit rotation icon throughout the tracker.
+- Immediate session totals and icon-based region counts. Region names remain available to screen readers; anatomical right is on the viewer’s left.
+- A soft single-note kick chime, two-note rotation chime, and brief vibration where supported. The speaker button remembers the sound preference; muting sound leaves vibration enabled. Optional feedback cannot interrupt recording or saving.
 - Session completion and summaries, a history chart, and previous session records.
+- Before finishing, choose a session intensity: **1 — Gentle**, **2 — Moderate**, or **3 — Strong**. The choice is required, can be cancelled to keep tracking, and is saved with the session. Movement events continue to save during tracking.
 - Google Sheets storage through server routes, with service-account credentials kept on the server.
 - A temporary browser recovery queue for unsaved movements, refresh recovery, and clear sync/error states.
 - Personal record-keeping without movement targets, medical assessments, accounts, or reminders.
@@ -53,13 +57,13 @@ GOOGLE_SHEET_ID=YOUR_SPREADSHEET_ID
 
 The example values are instructions only. The app requires the real key and spreadsheet ID to connect. Do not paste keys into chat, commit the JSON key, or prefix these variables with `NEXT_PUBLIC_`. `.env.local` is ignored by Git.
 
-The server creates missing **Sessions** and **Events** tabs with the required headers. Use a dedicated spreadsheet, keep those tab names and headers intact, and let the app maintain its records. The count columns in **Sessions** use `COUNTIFS` formulas linked to **Events**; do not replace them manually. There is no Excel database or export step.
+The server creates missing **Sessions** and **Events** tabs with the required headers. Use a dedicated spreadsheet, keep those tab names and headers intact, and let the app maintain its records. The count columns in **Sessions** use `COUNTIFS` formulas linked to **Events**; do not replace them manually. The app adds the trailing **intensity** column in **N** when upgrading an older sheet, preserving its existing columns and records. It refuses to overwrite conflicting headings or unlabelled data in extra columns. There is no Excel database or export step.
 
 Google’s [service-account guide](https://developers.google.com/identity/protocols/oauth2/service-account) explains the server-to-server credentials; its [Sheets setup guide](https://developers.google.com/workspace/sheets/api/quickstart/nodejs) includes enabling the API. This app uses the service account rather than the quickstart’s interactive user-sign-in flow.
 
 ## Data and recovery
 
-**Sessions** stores one row per session, its start/completion timestamps, total kicks/rotations, and each quadrant’s counts. **Events** stores each movement’s stable ID, session ID, movement type, quadrant, and timestamp. Summaries are calculated from movement records on the server.
+**Sessions** stores one row per session, its start/completion timestamps, total kicks/rotations, each quadrant’s counts, and the overall intensity (1–3). Older sessions without a rating remain readable and do not receive an invented value. **Events** stores each movement’s stable ID, session ID, movement type, quadrant, and timestamp. Summaries are calculated from movement records on the server.
 
 The browser keeps an active session and unsaved events for recovery. A movement’s count appears immediately, while its save status remains pending until the server confirms it. Refreshing or a temporary connection error preserves pending records. Once all movements and the completed summary are confirmed, the local recovery record is removed. Google Sheets holds history.
 

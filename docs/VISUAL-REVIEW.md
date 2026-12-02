@@ -1,53 +1,42 @@
-# Visual review — first local version
+# Visual review — personal welcome and session intensity
 
-GATE: OPEN 15 (rounds used up)
+GATE: OPEN 9 (rounds used up)
 
-Historical audit: the findings below were captured before the user's subsequent request to remove the medical-note footer. That shared footer has now been removed from the app; footer-specific findings below describe the earlier version.
+This is the last completed presentation audit. A later status query returned `GATE: OFF (no build active)` because that audit had finished; it did not replace its findings. No checker or kit source was changed.
 
-The compact tracker follows the supplied app brief. The general presentation checker still reports 15 layout-template findings because it expects full-screen marketing sections and a wide desktop grid. These were reviewed and retained to preserve the requested centered, mobile-like app and visible safety note. The checker’s contrast and keyboard-focus findings were corrected. No tool or checker source was changed.
+The user-approved compact app remains centered on the hand-drawn belly. The old brand row and duplicate welcome title have been replaced by **Hi, Sowmya!** and a short secondary line. The original baby-in-orbit rotation SVG uses the same rounded stroke style as the footprint icon. Both icons appear consistently in the guide, regional counts, and movement feedback.
 
-## Open layout-template findings
+## Design and interaction
 
-1. **hero-screen** — `main#main-content > div.view-enter "Wednesday 2 DecemberHello, Sowmya! Let’s"`: the hero ends at 841px on a 900px screen, 59px above the fold: it ends at the fold, 1px either way (SR-1)
-2. **hero-screen** — `div.app-shell > footer.safety-note "This tracker is for personal record-keep"`: 32px of the next section shows on the first screen (from 868px on a 900px screen): nothing below the hero shows at load (SR-1)
-3. **section-height** — `div.app-shell > footer.safety-note "This tracker is for personal record-keep"`: the section is 98px tall (0.1 screens), 802px short of one screen (900px): every section after the hero is one screen or two, 2px either way (SR-2)
-4. **section-height** — `main#main-content > div.view-enter "Wednesday 2 DecemberHello, Sowmya! Let’s"`: the section starts at 145px, 145px below the screen grid (0 x 900px): sections start on whole screens (SR-2)
-5. **one-section** — `div.app-shell > footer.safety-note "This tracker is for personal record-keep"`: the screen at scroll 131px (the top of section 1) shows 98px of section 2 and the content of 2 sections, over 24px each beside section 1: a screen shows one section (another may peek 8px, 24px WARN) (SR-4)
-6. **one-section** — `main#main-content > div.view-enter "Wednesday 2 DecemberHello, Sowmya! Let’s"`: a <div> sits directly in <main>: every part of <main> is a <section> (SR-4)
-7. **container-edges** — `div.app-shell > footer.safety-note "This tracker is for personal record-keep"`: the content of section 2 runs 537px from the left and 515px from the right (read from its outermost blocks: no .wrap): the page's container starts at 509px; 537 and 515px are not one margin; the margin is 64-120px at 1440px (one container, equal margins, 2px either way) (SR-6)
-8. **container-edges** — `main#main-content > div.view-enter "Wednesday 2 DecemberHello, Sowmya! Let’s"`: the content of section 1 runs 509px from the left and 509px from the right (read from its outermost blocks: no .wrap): the margin is 64-120px at 1440px (one container, equal margins, 2px either way) (SR-6)
-9. **container-edges** — `div.app-shell "Skip to trackerbaby movementtrackerWedne"`: a <div> at the top of the page, outside header.nav, main, footer.closing and nav.actionbar (SR-6)
-10. **container-edges** — `div.view-enter > div.belly-wrap > div.body-directions > span:nth-of-type(1) "Your right"`: 1 text block starts on a left line at x 607, 98px from the container's left: text starts on the container's left, or on one split line (x 695, 732, 769) (SR-6)
-11. **container-edges** — `main#main-content > div.view-enter > div.setup-notice > p "Google Sheets isn’t connected yet. You c"`: 1 text block starts on a left line at x 555, 46px from the container's left: text starts on the container's left, or on one split line (x 695, 732, 769) (SR-6)
-12. **container-edges** — `div.view-enter > div.belly-wrap > div.belly-illustration > svg.belly-outline`: a <svg> over half the container wide runs 550-890px, not on the container's lines at 509-931px (SR-6)
-13. **container-edges** — `main#main-content > div.view-enter > div.setup-notice "Google Sheets isn’t connected yet. You c"`: a box over half the container wide runs 515-925px, not on the container's lines at 509-931px (and 1 more like it: "Start Tracking") (SR-6)
-14. **off-grid** — `div.app-shell > footer.safety-note > p "This tracker is for personal record-keep"`: left edge at 50px, 22px off the page margin at 28px (4 elements)
-15. **container** — `page`: no .wrap
+- Cream/ivory surfaces, pale peach belly and primary action, warm brown text (`#513B30`), softer brown illustration strokes (`#8C6853`), coral kicks (`#A64F37`), and muted blue rotations (`#3D6D85`).
+- Self-hosted Nunito, weights 400–700. Header 26px/700, gesture instructions 14px/500, region counts 20px/600, total numbers 28px/700 with 15px/500 labels, and 17px/700 buttons. Small-screen adjustments retain 14px instructions.
+- The centered **Start session** control keeps the belly inactive before starting. A recovered active session is retained. No visible anatomy names or duplicate region breakdown; accessible position descriptions and maternal left/right mapping remain.
+- **Done for now** opens a visual intensity step: footprint icons gain one, two, or three motion arcs, with progressively stronger peach accents. Numeric labels and Gentle/Moderate/Strong text make the options understandable without color alone. There is no preselection. Save stays disabled until a choice, and Keep tracking/Escape cancels safely.
+- The native dialog keeps background controls inert; explicit keyboard wrapping keeps Tab within its controls, and cancellation restores focus. The dialog approach follows the [HTML dialog documentation](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/dialog).
+- One gentle entrance, local movement feedback, hover/press responses, and reduced-motion support. No stock images, missing assets, invented product facts, shader effects, or additional marketing sections. Voice: warm, brief, and functional.
 
-## Explicit exceptions
+## Verification
 
-- **copy-headline** — The supplied product brief explicitly requires this personalised greeting for Sowmya in a task-focused app, rather than a sales headline.
-- **moment-none** — The user explicitly limits the app to three functional views with a minimal vector belly and no additional screens; a marketing animation section would violate that scope.
-- **row-lines** — The four touch regions intentionally sit inside the illustrated belly contour; stretching them to the page edges would break the requested central belly interaction.
+All 97 unit tests, TypeScript checks, the production build, and all 16 production browser scenarios pass. Tests cover the required and cancellable intensity choice, keyboard navigation, accepted-movement feedback, refresh/retry preservation, confirmed session ratings, summary/history, gestures, recovery, and tab ownership. Browser fixtures isolate test sessions from live Google Sheets records.
 
-## Retained warnings
+Welcome, active tracking, summary, history, and intensity-step screenshots were reviewed. Browser scenarios verify widths of 320, 390, 768, and 1440px, including the 320px intensity chooser. The consistency audit passes text/button contrast, font loading, focus visibility, touch-target size, collisions, and horizontal overflow on the audited start screen. Physical speaker loudness and vibration still need a device check.
 
-- **fold-card** — the 480x961 card starts on the first screen and runs 96px past its bottom
-- **centre-axis** — centred text 21px left of the middle of its box (699px against 720px)
-- **copy-length** — 1 section over 90 words a screen outside the UI mocks ("Hello, Sowmya!" 110); 110 words a screen across the page (110 words in 1 screens): a tech page says it in about 80 or fewer
-- **visual-caption** — a muted 13px line of 1 row sits 31px under the drawing (svg): it reads as a caption: "Tap for a kick"; no caption or description under any image, render or visual (house rule)
-- **share-meta** — the head lacks og:image: a shared link shows no picture or title of its own
-- **fold-cut** — a line of the hero text is sliced by the bottom of the first screen
-- **copy-exclaim** — 1 line with an exclamation mark
+Production performance checks at 390/1440px report zero failures: approximately 331–332 KiB transferred, 263.2 KiB compressed JavaScript, 49.1 KiB fonts at initial load, no long tasks, no broken requests, and layout shift 0.000. Each width retains the existing parsed-JavaScript size warning (894.5 KiB, including the app/chart stack). Local CPU timings are not mobile-network measurements.
 
-Reasons: the app is intentionally centered and scrolls naturally; the supplied greeting, anatomy labels, interaction instructions, connection status, and medical note are required content. The welcome heading includes a small sun icon, which explains its text-only centering measurement. Link sharing is out of scope and no public domain or share image has been configured. At the narrowest viewport some content needs a short vertical scroll.
+## Retained presentation findings
 
-## Design and inspection
+The nine open findings describe differences between this approved compact app and the checker's marketing-page layout:
 
-Software interface; cream, peach, muted coral, and powder blue drawn from the brief. Self-hosted Nunito. One custom SVG belly with anatomical labels, gentle entrance and gesture feedback, and reduced-motion support. No photographs, stand-ins, invented facts, additional marketing sections, or extra screens. Voice: personal, gentle, and concrete, based on the supplied text.
+1. **copy-headline:** the personal greeting does not name a product being sold. The user explicitly requested this greeting in place of the old brand/title.
+2. **copy-fact:** the pre-session view contains no date, target, or numeric marketing fact. Counts and intensity values appear only in their relevant session states.
+3. **empty-area:** open rows inside the fully rendered SVG belly are treated as blank space. That space contains the centered primary action and later the recording regions.
+4. **hero-screen:** the desktop app card ends above the bottom of a 900px viewport instead of becoming a full-height marketing hero.
+5. **section-height:** the functional view begins below its header instead of on a whole-screen section grid.
+6. **container-edges / tracking screen:** the app uses its approved narrow shell with equal desktop margins instead of a wide marketing grid.
+7. **container-edges / app shell:** the header and changing functional view share one compact container.
+8. **container-edges / SVG:** the belly illustration stays within its own centered bounds instead of stretching across the card.
+9. **container:** the app uses `.app-shell` instead of the kit's `.wrap` container.
 
-Inspected welcome, tracking, summary, and history screenshots. Browser scenarios confirm no horizontal overflow at 320, 390, 768, and 1440 px. The safety note remains in the shared footer. Live Google Sheets persistence has subsequently been verified; see ACCEPTANCE.md.
+Two waivers matched the completed audit: **moment-none** (extra marketing animation sections would contradict the minimal tracker) and **container-edges / Start session** (the user explicitly centered that control inside the belly). Earlier greeting/empty-area waiver targets did not match the updated elements, so those findings remain reported above. The current local waiver definitions have been updated for any later review without changing this completed report.
 
-## Production performance
-
-Measured on the local production build at 390 and 1440 px: 0 failures; approximately 343 KiB transferred, 260.5 KiB compressed JavaScript, 65.8 KiB fonts, no broken requests, no long tasks, and layout shift 0.000–0.004. The checker warns about 887.2 KiB of parsed JavaScript from the required application/chart stack. Local CPU timings are not a mobile-network benchmark.
+Three warnings remain: **stranded-action** for the intentionally centered start control, **share-meta** for the absent social-preview image, and **copy-exclaim** for the requested friendly greeting. The compact layout and personal copy are retained as approved.

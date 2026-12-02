@@ -1,6 +1,10 @@
 export const QUADRANTS = ["upper_left", "upper_right", "lower_left", "lower_right"] as const;
 export type Quadrant = (typeof QUADRANTS)[number];
 export type MovementType = "kick" | "rotation";
+export type SessionIntensity = 1 | 2 | 3;
+export function isSessionIntensity(value: unknown): value is SessionIntensity {
+  return value === 1 || value === 2 || value === 3;
+}
 export const QUADRANT_LABELS: Record<Quadrant, string> = {
   upper_left: "Upper left", upper_right: "Upper right", lower_left: "Lower left", lower_right: "Lower right"
 };
@@ -15,6 +19,7 @@ export interface Session {
   id: string;
   startedAt: string;
   completedAt: string | null;
+  intensity?: SessionIntensity | null;
   events: MovementEvent[];
 }
 export interface Counts { kicks: number; rotations: number }

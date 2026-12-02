@@ -1,4 +1,4 @@
-import { QUADRANTS, type MovementEvent, type Session } from "./types";
+import { QUADRANTS, isSessionIntensity, type MovementEvent, type Session, type SessionIntensity } from "./types";
 
 export const RECOVERY_KEY = "baby-movement-tracker:recovery:v1";
 export interface Recovery {
@@ -23,6 +23,7 @@ export function isSession(value: unknown): value is Session {
   if (!value || typeof value !== "object") return false;
   const session = value as Partial<Session>;
   return isId(session.id) && isDate(session.startedAt) &&
+    (session.intensity == null || isSessionIntensity(session.intensity)) &&
     (session.completedAt === null || isDate(session.completedAt)) && Array.isArray(session.events) &&
     session.events.every(event => isMovement(event) && event.sessionId === session.id);
 }
@@ -69,9 +70,26 @@ export function mergeRemoteSession(recovery: Recovery, remote: Session): Recover
   return {
     ...recovery,
     sessionSaved: true,
-    session: { ...remote, events: [...events.values()].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt)) },
+    session: {
+      ...remote,
+      ...(recovery.completionRequestedAt && isSessionIntensity(recovery.session.intensity) ? { intensity: recovery.session.intensity } : {}),
+      events: [...events.values()].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt))
+    },
     savedEventIds: [...new Set([...recovery.savedEventIds, ...remote.events.map(event => event.id)])]
   };
+}
+
+export function requestCompletion(recovery: Recovery, intensity: SessionIntensity, completedAt: string): Recovery {
+  if (!isSessionIntensity(intensity)) throw new Error("Choose an intensity from 1 to 3 before saving your session.");
+  if (!isDate(completedAt)) throw new Error("The completion time could not be read.");
+  if (recovery.completionRequestedAt || recovery.session.completedAt) return recovery;
+  return { ...recovery, session: { ...recovery.session, intensity }, completionRequestedAt: completedAt };
+}
+
+export function assertCompletionIntensity(recovery: Recovery, confirmed: Session): void {
+  if (recovery.completionRequestedAt && isSessionIntensity(recovery.session.intensity) && confirmed.intensity !== recovery.session.intensity) {
+    throw new Error("We couldn’t confirm your session’s intensity. Your recovery copy is still here; please retry saving.");
+  }
 }
 
 export function hasPendingRecovery(recovery: Recovery | null): boolean {
