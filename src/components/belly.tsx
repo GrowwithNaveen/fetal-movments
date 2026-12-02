@@ -12,11 +12,12 @@ interface BellyProps {
   onFeedback?: (type: MovementType) => void;
   onInteractionStart?: () => void;
   startControl?: ReactNode;
+  feedbackReset?: number;
   summary?: boolean;
 }
 const positions: Quadrant[] = ["upper_right", "upper_left", "lower_right", "lower_left"];
 
-export function Belly({ interactive = false, counts, onMovement, onFeedback, onInteractionStart, startControl, summary = false }: BellyProps) {
+export function Belly({ interactive = false, counts, onMovement, onFeedback, onInteractionStart, startControl, feedbackReset = 0, summary = false }: BellyProps) {
   const [feedback, setFeedback] = useState<{ quadrant: Quadrant; type: MovementType; key: number } | null>(null);
   const [holding, setHolding] = useState<Quadrant | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -35,6 +36,11 @@ export function Belly({ interactive = false, counts, onMovement, onFeedback, onI
     if (clearFeedback.current) clearTimeout(clearFeedback.current);
   }, []);
   useEffect(() => { if (!interactive) cancel(); }, [interactive]);
+  useEffect(() => {
+    cancel();
+    if (clearFeedback.current) clearTimeout(clearFeedback.current);
+    setFeedback(null);
+  }, [feedbackReset]);
 
   function record(type: MovementType, quadrant: Quadrant) {
     if (!interactive) return;

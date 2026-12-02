@@ -1,4 +1,4 @@
-import { QUADRANTS, isSessionIntensity, type MovementEvent, type SessionIntensity } from "../types";
+import { QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type SessionIntensity } from "../types";
 import { TrackerError } from "./errors";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -33,4 +33,14 @@ export function validateEvent(value: unknown, sessionId: string): MovementEvent 
   const eventSessionId = validateId(event.sessionId);
   if (eventSessionId !== sessionId) throw new TrackerError("This movement belongs to a different session.", "INVALID_RECORD");
   return { id: validateId(event.id), sessionId, type: event.type, quadrant: event.quadrant as MovementEvent["quadrant"], recordedAt: validateTimestamp(event.recordedAt) };
+}
+
+export function validateUndo(value: unknown, sessionId: string, eventId: string): MovementUndo {
+  if (!value || typeof value !== "object") throw new TrackerError("This undo could not be read. Please retry.", "INVALID_RECORD");
+  const body = value as Record<string, unknown>;
+  const event = validateEvent(body.event, sessionId);
+  if (event.id !== eventId) throw new TrackerError("This undo belongs to a different movement.", "INVALID_RECORD");
+  const undoneAt = validateTimestamp(body.undoneAt);
+  if (Date.parse(undoneAt) < Date.parse(event.recordedAt)) throw new TrackerError("The undo time is before the movement. Please check your device’s clock.", "INVALID_RECORD");
+  return { event, undoneAt };
 }

@@ -10,6 +10,7 @@ Source repository: [GrowwithNaveen/fetal-movments](https://github.com/GrowwithNa
 - One-handed movement recording: tap for a kick; hold for 550 ms for a rotation.
 - A personal header greeting and an original baby-in-orbit rotation icon throughout the tracker.
 - Immediate session totals and icon-based region counts. Region names remain available to screen readers; anatomical right is on the viewer’s left.
+- A persistent **Undo last** button beside **Done for now** removes the newest active kick or rotation. It updates the regional/session counts immediately and remains available until no movements remain. The latest movement and correction status are shown clearly.
 - A soft single-note kick chime, two-note rotation chime, and brief vibration where supported. The speaker button remembers the sound preference; muting sound leaves vibration enabled. Optional feedback cannot interrupt recording or saving.
 - Session completion and summaries, a history chart, and previous session records.
 - Before finishing, choose a session intensity: **1 — Gentle**, **2 — Moderate**, or **3 — Strong**. The choice is required, can be cancelled to keep tracking, and is saved with the session. Movement events continue to save during tracking.
@@ -65,7 +66,9 @@ Google’s [service-account guide](https://developers.google.com/identity/protoc
 
 **Sessions** stores one row per session, its start/completion timestamps, total kicks/rotations, each quadrant’s counts, and the overall intensity (1–3). Older sessions without a rating remain readable and do not receive an invented value. **Events** stores each movement’s stable ID, session ID, movement type, quadrant, and timestamp. Summaries are calculated from movement records on the server.
 
-The browser keeps an active session and unsaved events for recovery. A movement’s count appears immediately, while its save status remains pending until the server confirms it. Refreshing or a temporary connection error preserves pending records. Once all movements and the completed summary are confirmed, the local recovery record is removed. Google Sheets holds history.
+The browser keeps an active session, unsaved events, and pending corrections for recovery. A movement or undo updates the count immediately, while its save status remains pending until the server confirms it. Refreshing or a temporary connection error preserves pending changes. Completion waits for both additions and removals; the local recovery record is cleared only after the server confirms the corrected summary. Google Sheets holds history.
+
+Undo applies to the current session before completion. A separate **UndoEvents** tab retains the original movement and removal timestamp so delayed or repeated uploads cannot recreate a removed entry. The original **Events** columns stay unchanged; its removed row no longer belongs to the session. This keeps existing formulas and the previously published app compatible. Keep the generated tab names and headers intact. When clearing test data, remove that session’s matching rows from **UndoEvents** as well as **Sessions** and **Events**. Match removed Events rows by the event IDs recorded in UndoEvents, since their session link is blank.
 
 Use one active device for recording and completing a session. The app coordinates tabs within a modern browser, but simultaneous completion and recording of the same session from separate devices is outside this version’s supported workflow.
 

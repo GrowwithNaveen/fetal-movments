@@ -1,9 +1,11 @@
-import { QUADRANTS, isSessionIntensity, type MovementEvent, type Session, type SessionIntensity } from "../types";
+import { QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type Session, type SessionIntensity } from "../types";
 import { TrackerError } from "./errors";
 
 export const LEGACY_SESSION_HEADERS = ["session_id", "started_at", "completed_at", "total_kicks", "total_rotations", "upper_left_kicks", "upper_right_kicks", "lower_left_kicks", "lower_right_kicks", "upper_left_rotations", "upper_right_rotations", "lower_left_rotations", "lower_right_rotations"];
 export const SESSION_HEADERS = [...LEGACY_SESSION_HEADERS, "intensity"];
-export const EVENT_HEADERS = ["event_id", "session_id", "event_type", "quadrant", "recorded_at"];
+export const LEGACY_EVENT_HEADERS = ["event_id", "session_id", "event_type", "quadrant", "recorded_at"];
+export const EVENT_HEADERS = LEGACY_EVENT_HEADERS;
+export const UNDO_HEADERS = [...LEGACY_EVENT_HEADERS, "undone_at"];
 export type CellValue = string | number;
 export interface SheetTransport {
   request<T>(path: string, method?: "GET" | "POST", body?: unknown): Promise<T>;
@@ -11,6 +13,8 @@ export interface SheetTransport {
 interface SheetInfo { properties: { sheetId: number; title: string; gridProperties?: { columnCount?: number } } }
 interface ValuesResponse { valueRanges?: { values?: CellValue[][] }[] }
 type SheetRequest = Record<string, unknown>;
+type TabName = "Sessions" | "Events" | "UndoEvents";
+const TAB_NAMES: TabName[] = ["Sessions", "Events", "UndoEvents"];
 
 function cells(values: CellValue[], formulas = false) {
   return values.map((value) => ({ userEnteredValue: typeof value === "number" ? { numberValue: value } : formulas && value.startsWith("=") ? { formulaValue: value } : { stringValue: value } }));
@@ -27,7 +31,7 @@ function parseEvent(row: CellValue[]): MovementEvent | null {
 }
 
 export class SheetsStore {
-  private schemaPromise: Promise<Record<"Sessions" | "Events", number>> | null = null;
+  private schemaPromise: Promise<Record<TabName, number>> | null = null;
   private readonly mutations = new Map<string, Promise<void>>();
   constructor(private readonly transport: SheetTransport) {}
 
@@ -47,14 +51,14 @@ export class SheetsStore {
     await this.transport.request(":batchUpdate", "POST", { requests });
   }
 
-  private async loadSchema(): Promise<Record<"Sessions" | "Events", number>> {
+  private async loadSchema(): Promise<Record<TabName, number>> {
     const metadataPath = "?fields=sheets(properties(sheetId,title,gridProperties(columnCount)))";
     let metadata = await this.transport.request<{ sheets?: SheetInfo[] }>(metadataPath);
     const titles = new Set(metadata.sheets?.map((sheet) => sheet.properties.title));
-    const missing = (["Sessions", "Events"] as const).filter((title) => !titles.has(title));
+    const missing = TAB_NAMES.filter((title) => !titles.has(title));
     if (missing.length) {
       try {
-        await this.batch(missing.map((title) => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: title === "Sessions" ? 14 : 5, frozenRowCount: 1 } } } })));
+        await this.batch(missing.map((title) => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: title === "Sessions" ? 14 : title === "Events" ? 5 : 6, frozenRowCount: 1 } } } })));
       } catch (error) {
         // Another server may have created the tabs at the same time. Re-read
         // before deciding whether initialization actually failed.
@@ -63,29 +67,30 @@ export class SheetsStore {
       }
       metadata = await this.transport.request<{ sheets?: SheetInfo[] }>(metadataPath);
     }
-    const ids = {} as Record<"Sessions" | "Events", number>;
-    for (const title of ["Sessions", "Events"] as const) {
+    const ids = {} as Record<TabName, number>;
+    for (const title of TAB_NAMES) {
       const sheet = metadata.sheets?.find((entry) => entry.properties.title === title);
       if (!sheet) throw new TrackerError("The tracking tabs could not be prepared. Please retry.", "SHEET_UNAVAILABLE", 503);
       ids[title] = sheet.properties.sheetId;
     }
     // Read each used tab before upgrading: an unlabelled/foreign column must not
     // be overwritten, and a legacy tab may have only thirteen physical columns.
-    const response = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions&ranges=Events&valueRenderOption=UNFORMATTED_VALUE");
+    const response = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions&ranges=Events&ranges=UndoEvents&valueRenderOption=UNFORMATTED_VALUE");
     const requests: SheetRequest[] = [];
-    for (const [index, title] of (["Sessions", "Events"] as const).entries()) {
+    for (const [index, title] of TAB_NAMES.entries()) {
       const rows = response.valueRanges?.[index]?.values ?? [];
-      const expected = title === "Sessions" ? SESSION_HEADERS : EVENT_HEADERS;
+      const expected = title === "Sessions" ? SESSION_HEADERS : title === "Events" ? EVENT_HEADERS : UNDO_HEADERS;
+      const legacy = title === "Sessions" ? LEGACY_SESSION_HEADERS : expected;
       const columnCount = metadata.sheets?.find((sheet) => sheet.properties.title === title)?.properties.gridProperties?.columnCount;
       if (columnCount !== undefined && columnCount < expected.length) {
         requests.push({ appendDimension: { sheetId: ids[title], dimension: "COLUMNS", length: expected.length - columnCount } });
       }
       if (!rows.some((row) => row.some((value) => value !== ""))) {
         requests.push({ updateCells: { start: { sheetId: ids[title], rowIndex: 0, columnIndex: 0 }, rows: [{ values: cells(expected) }], fields: "userEnteredValue" } });
-      } else if (title === "Sessions" && LEGACY_SESSION_HEADERS.every((header, column) => rows[0]?.[column] === header) &&
-        (rows[0]?.[13] === undefined || rows[0][13] === "") && !rows.some((row) => row.slice(13).some((value) => value !== ""))) {
-        // Add only N1. Earlier headers, all existing sessions and formulas stay intact.
-        requests.push({ updateCells: { start: { sheetId: ids.Sessions, rowIndex: 0, columnIndex: 13 }, rows: [{ values: cells(["intensity"]) }], fields: "userEnteredValue" } });
+      } else if (expected.length > legacy.length && legacy.every((header, column) => rows[0]?.[column] === header) &&
+        (rows[0]?.[legacy.length] === undefined || rows[0][legacy.length] === "") && !rows.some((row) => row.slice(legacy.length).some((value) => value !== ""))) {
+        // Upgrade only the new trailing header; existing values/formulas are retained.
+        requests.push({ updateCells: { start: { sheetId: ids[title], rowIndex: 0, columnIndex: legacy.length }, rows: [{ values: cells(expected.slice(legacy.length)) }], fields: "userEnteredValue" } });
       } else if (expected.some((header, column) => rows[0]?.[column] !== header) || (rows[0]?.length ?? 0) > expected.length) {
         throw new TrackerError(`The ${title} tab has different column headings. Please use a blank spreadsheet or restore the headings in the setup guide.`, "SHEET_SCHEMA_INVALID", 503);
       } else if (rows.some((row) => row.slice(expected.length).some((value) => value !== ""))) {
@@ -103,13 +108,36 @@ export class SheetsStore {
 
   private async read() {
     await this.schema();
-    const result = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:N&ranges=Events!A:E&valueRenderOption=UNFORMATTED_VALUE");
+    const result = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:N&ranges=Events!A:E&ranges=UndoEvents!A:F&valueRenderOption=UNFORMATTED_VALUE");
     const sessionRows = result.valueRanges?.[0]?.values?.slice(1) ?? [];
     const events = new Map<string, MovementEvent>();
-    for (const row of result.valueRanges?.[1]?.values?.slice(1) ?? []) {
+    const undos = new Map<string, MovementUndo>();
+    for (const row of result.valueRanges?.[2]?.values?.slice(1) ?? []) {
       const event = parseEvent(row);
-      if (event && !events.has(event.id)) events.set(event.id, event);
+      if (!event) continue;
+      if (typeof row[5] !== "string" || !Number.isFinite(Date.parse(row[5])) || Date.parse(row[5]) < Date.parse(event.recordedAt)) {
+        throw new TrackerError("An undo in your Google Sheet could not be read. Please check the UndoEvents tab.", "SHEET_DATA_INVALID", 503);
+      }
+      if (!undos.has(event.id)) undos.set(event.id, { event, undoneAt: row[5] });
     }
+    const eventRowIndices = new Map<string, number>();
+    const eventStoredSessionIds = new Map<string, string>();
+    for (const [index, row] of (result.valueRanges?.[1]?.values?.slice(1) ?? []).entries()) {
+      const event = parseEvent(row);
+      if (!event) continue;
+      if (!events.has(event.id)) {
+        const original = undos.get(event.id)?.event;
+        if (original && !sameEvent({ ...event, sessionId: event.sessionId || original.sessionId }, original)) {
+          throw new TrackerError("An undone movement does not match its saved record. Please keep your sheet before troubleshooting.", "SHEET_DATA_INVALID", 503);
+        }
+        events.set(event.id, original ?? event);
+        eventRowIndices.set(event.id, index + 1);
+        eventStoredSessionIds.set(event.id, event.sessionId);
+      }
+    }
+    // A ledger write may have succeeded while the original Events write was
+    // still pending. The original event remains canonical for all UUID retries.
+    for (const undo of undos.values()) if (!events.has(undo.event.id)) events.set(undo.event.id, undo.event);
     const sessions = new Map<string, { session: Session; rowIndex: number }>();
     sessionRows.forEach((row, index) => {
       if (!row[0]) return;
@@ -123,19 +151,24 @@ export class SheetsStore {
       }
       sessions.set(id, { rowIndex: index + 1, session: { id, startedAt: row[1], completedAt: row[2] ? String(row[2]) : null, ...(isSessionIntensity(row[13]) ? { intensity: row[13] } : {}), events: [] } });
     });
-    for (const event of events.values()) sessions.get(event.sessionId)?.session.events.push(event);
+    for (const event of events.values()) {
+      const session = sessions.get(event.sessionId)?.session;
+      if (!session) continue;
+      if (undos.has(event.id)) (session.undoneEventIds ??= []).push(event.id);
+      else session.events.push(event);
+    }
     for (const { session } of sessions.values()) session.events.sort((a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt));
-    return { sessions, events };
+    return { sessions, events, undos, eventRowIndices, eventStoredSessionIds };
   }
 
-  private async appendUnique(title: "Sessions" | "Events", values: CellValue[], formulas = false) {
+  private async appendUnique(title: TabName, values: CellValue[], formulas = false) {
     const ids = await this.schema();
     // One atomic batch: a response lost in transit can safely be retried on any
     // server. Sheets retains the first UUID row and removes later duplicates.
     // There is no read-before-append-only idempotency assumption or process lock.
     await this.batch([
       { appendCells: { sheetId: ids[title], rows: [{ values: cells(values, formulas) }], fields: "userEnteredValue" } },
-      { deleteDuplicates: { range: { sheetId: ids[title], startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? 14 : 5 }, comparisonColumns: [{ sheetId: ids[title], dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
+      { deleteDuplicates: { range: { sheetId: ids[title], startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? 14 : title === "Events" ? 5 : 6 }, comparisonColumns: [{ sheetId: ids[title], dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
     ]);
   }
 
@@ -193,13 +226,70 @@ export class SheetsStore {
     return canonical;
   }
 
+  async undoEvent(undo: MovementUndo): Promise<MovementUndo> {
+    if (!Number.isFinite(Date.parse(undo.undoneAt)) || Date.parse(undo.undoneAt) < Date.parse(undo.event.recordedAt)) {
+      throw new TrackerError("The undo time is before the movement. Please check your device’s clock.", "INVALID_RECORD");
+    }
+    return this.withSessionLock(undo.event.sessionId, () => this.undoEventUnlocked(undo));
+  }
+
+  private async undoEventUnlocked(undo: MovementUndo): Promise<MovementUndo> {
+    const { event } = undo;
+    let current = await this.read();
+    const existing = current.events.get(event.id);
+    if (existing && !sameEvent(existing, event)) throw new TrackerError("This movement identifier is already in use. Please retry.", "ID_CONFLICT", 409);
+    const confirmed = current.undos.get(event.id);
+    const entry = current.sessions.get(event.sessionId);
+    if (!entry) throw new TrackerError("The session has not been saved yet. Please retry.", "SESSION_NOT_FOUND", 404);
+    // A retry can acknowledge a durable tombstone after completion, but it
+    // cannot introduce a new correction into a completed session.
+    if (entry.session.completedAt && !confirmed) throw new TrackerError("This session is already complete. Its saved movements cannot be changed.", "SESSION_COMPLETED", 409);
+    if (Date.parse(event.recordedAt) < Date.parse(entry.session.startedAt)) throw new TrackerError("This movement was recorded before the session began.", "INVALID_RECORD");
+    if (!confirmed) {
+      // Save the full original event before touching Events. Both a missing
+      // original upload and a lost response are then safe to recover.
+      await this.appendUnique("UndoEvents", [event.id, event.sessionId, event.type, event.quadrant, event.recordedAt, undo.undoneAt]);
+      current = await this.read();
+      const canonical = current.undos.get(event.id);
+      if (!canonical || !sameEvent(canonical.event, event)) throw new TrackerError("This movement identifier is already in use. Please retry.", "ID_CONFLICT", 409);
+    }
+    if (!current.eventRowIndices.has(event.id)) {
+      // Empty B is a backward-compatible tombstone: old clients ignore this
+      // orphaned movement and reject late uploads of its already-used UUID.
+      await this.appendUnique("Events", [event.id, "", event.type, event.quadrant, event.recordedAt]);
+      current = await this.read();
+    }
+    const ids = await this.schema();
+    const rowIndex = current.eventRowIndices.get(event.id);
+    const sessionEntry = current.sessions.get(event.sessionId);
+    if (rowIndex === undefined || !sessionEntry) throw new TrackerError("The undo has not been confirmed yet. Please retry.", "SAVE_UNCONFIRMED", 503);
+    // Keep A:E unchanged in shape for the deployed app. Clear only the session
+    // link on the canonical row; full original data stays in UndoEvents. Existing
+    // COUNTIFS exclude blank B automatically. Repair this step on every retry.
+    await this.batch([
+      { updateCells: { start: { sheetId: ids.Events, rowIndex, columnIndex: 1 }, rows: [{ values: cells([""]) }], fields: "userEnteredValue" } },
+      { updateCells: { start: { sheetId: ids.Sessions, rowIndex: sessionEntry.rowIndex, columnIndex: 3 }, rows: [{ values: cells(this.summaryFormulas(event.sessionId), true) }], fields: "userEnteredValue" } }
+    ]);
+    const after = await this.read();
+    const result = after.undos.get(event.id);
+    if (!result || !sameEvent(result.event, event) || after.eventStoredSessionIds.get(event.id) !== "") throw new TrackerError("The undo has not been confirmed yet. Please retry.", "SAVE_UNCONFIRMED", 503);
+    return result;
+  }
+
   async completeSession(id: string, completedAt: string, intensity?: SessionIntensity): Promise<Session> {
     if (intensity !== undefined && !isSessionIntensity(intensity)) throw new TrackerError("Choose an intensity from 1 to 3 before saving your session.", "INVALID_RECORD");
     return this.withSessionLock(id, () => this.completeSessionUnlocked(id, completedAt, intensity));
   }
 
   private async completeSessionUnlocked(id: string, completedAt: string, intensity?: SessionIntensity): Promise<Session> {
-    const entry = (await this.read()).sessions.get(id);
+    let current = await this.read();
+    // A previous request may have saved its ledger entry but lost the connection
+    // before clearing Events B. Repair those corrections before confirming totals,
+    // even when a fresh client restored a session without its former undo queue.
+    const unfinishedUndos = [...current.undos.values()].filter(undo => undo.event.sessionId === id && current.eventStoredSessionIds.get(undo.event.id) !== "");
+    for (const undo of unfinishedUndos) await this.undoEventUnlocked(undo);
+    if (unfinishedUndos.length) current = await this.read();
+    const entry = current.sessions.get(id);
     if (!entry) throw new TrackerError("This session could not be found. Please retry.", "SESSION_NOT_FOUND", 404);
     if (entry.session.completedAt) return entry.session;
     const latestEvent = Math.max(Date.parse(entry.session.startedAt), ...entry.session.events.map((event) => Date.parse(event.recordedAt)));

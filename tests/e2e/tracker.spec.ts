@@ -1,5 +1,5 @@
 import { test, expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import type { MovementEvent, Session } from "../../src/lib/types";
+import type { MovementEvent, MovementUndo, Session } from "../../src/lib/types";
 
 interface FeedbackProbe { contexts: number; notes: number[]; vibrations: number[][] }
 declare global { interface Window { __movementFeedbackProbe: FeedbackProbe } }
@@ -48,7 +48,15 @@ async function sheetFixture(context: BrowserContext) {
     loseNextAcknowledgement: false,
     failHistory: false,
     failCompletion: false,
+    failUndos: false,
+    loseNextUndoAcknowledgement: false,
+    holdNextEventWrite: false,
+    heldEvent: null as MovementEvent | null,
+    releaseHeldEvent: null as (() => void) | null,
+    canonicalEvents: new Map<string, MovementEvent>(),
+    undos: new Map<string, MovementUndo>(),
     eventRequests: 0,
+    undoRequests: [] as MovementUndo[],
     completionRequests: [] as Array<{ completedAt: string; intensity?: number }>
   };
   await context.route("**/api/**", async route => {
@@ -66,6 +74,27 @@ async function sheetFixture(context: BrowserContext) {
       if (!state.sessions.has(body.id)) state.sessions.set(body.id, { ...body, completedAt: null, events: [] });
       return json({ session: state.sessions.get(body.id) });
     }
+    const undoMatch = path.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/undo$/);
+    if (undoMatch) {
+      const session = state.sessions.get(undoMatch[1]);
+      if (!session) return json({ error: "Session not found.", code: "NOT_FOUND" }, 404);
+      const undo = request.postDataJSON() as MovementUndo;
+      state.undoRequests.push(structuredClone(undo));
+      if (state.failUndos) return json({ error: "We couldn’t save this correction. Your change is kept on this device; please retry.", code: "UNAVAILABLE" }, 503);
+      const previous = state.undos.get(undoMatch[2]);
+      if (previous) return json({ undo: previous });
+      if (session.completedAt) return json({ error: "This session is already complete.", code: "SESSION_COMPLETED" }, 409);
+      if (undo.event.id !== undoMatch[2] || undo.event.sessionId !== session.id) return json({ error: "Movement does not belong to this session.", code: "INVALID_RECORD" }, 400);
+      state.canonicalEvents.set(undo.event.id, undo.event);
+      state.undos.set(undo.event.id, structuredClone(undo));
+      session.events = session.events.filter(event => event.id !== undo.event.id);
+      session.undoneEventIds = [...new Set([...(session.undoneEventIds ?? []), undo.event.id])];
+      if (state.loseNextUndoAcknowledgement) {
+        state.loseNextUndoAcknowledgement = false;
+        return json({ error: "The correction was saved but its confirmation was interrupted. Please retry.", code: "UNAVAILABLE" }, 503);
+      }
+      return json({ undo });
+    }
     const match = path.match(/^\/api\/sessions\/([^/]+)(?:\/(events|complete))?$/);
     const session = match && state.sessions.get(match[1]);
     if (!match || !session) return json({ error: "Session not found.", code: "NOT_FOUND" }, 404);
@@ -74,7 +103,22 @@ async function sheetFixture(context: BrowserContext) {
       state.eventRequests++;
       if (state.failEvents) return json({ error: "We couldn’t save just now. Your pending movements are kept on this device.", code: "UNAVAILABLE" }, 503);
       const event = request.postDataJSON() as MovementEvent;
-      if (!session.events.some(existing => existing.id === event.id)) session.events.push(event);
+      const held = state.holdNextEventWrite;
+      if (held) {
+        state.holdNextEventWrite = false;
+        state.heldEvent = event;
+        await new Promise<void>(resolve => { state.releaseHeldEvent = resolve; });
+      }
+      if (!state.canonicalEvents.has(event.id)) state.canonicalEvents.set(event.id, event);
+      if (!state.undos.has(event.id) && !session.events.some(existing => existing.id === event.id)) session.events.push(event);
+      if (held) {
+        state.heldEvent = null;
+        state.releaseHeldEvent = null;
+        // Reload may have cancelled this response while the simulated server
+        // continued committing; its late write still respects the tombstone.
+        await route.fulfill({ json: { event } }).catch(() => {});
+        return;
+      }
       if (state.loseNextAcknowledgement) {
         state.loseNextAcknowledgement = false;
         return json({ error: "The connection was interrupted. Your movement is waiting for confirmation.", code: "UNAVAILABLE" }, 503);
@@ -94,6 +138,7 @@ async function sheetFixture(context: BrowserContext) {
 }
 
 const quadrant = (page: Page, name = "Upper left") => page.getByRole("button", { name: `${name}: tap for a kick, hold for a rotation`, exact: true });
+const undoButton = (page: Page) => page.getByRole("button", { name: "Undo last", exact: true });
 async function start(page: Page) {
   await page.goto("/");
   const button = page.getByRole("button", { name: "Start session", exact: true });
@@ -139,17 +184,206 @@ test("opening the app waits for the centered Start session action before accepti
   await expect(page.getByRole("button", { name: /tap for a kick, hold for a rotation/ })).toHaveCount(0);
   await expect(page.getByTestId("kick-count")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Done for now" })).toHaveCount(0);
+  await expect(undoButton(page)).toHaveCount(0);
   await page.locator(".belly-illustration").click({ position: { x: 50, y: 80 } });
   expect(sheet.sessions.size).toBe(0);
   expect(sheet.eventRequests).toBe(0);
   await startButton.click();
   await counts(page, 0, 0);
+  await expect(undoButton(page)).toBeDisabled();
+  await expect(page.getByText("No movements yet", { exact: true })).toBeVisible();
   await expect(startButton).toHaveCount(0);
   await expect(page.getByRole("button", { name: /tap for a kick, hold for a rotation/ })).toHaveCount(4);
   await expect(page.getByText(/^(Upper|Lower) (right|left)$/)).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Around your belly" })).toHaveCount(0);
   await quadrant(page).click();
   await counts(page, 1, 0);
+});
+
+test("persistent Undo last removes rotations and kicks newest-first without replaying movement feedback", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  await feedbackFixture(context);
+  await start(page);
+  await expect(undoButton(page)).toBeDisabled();
+  await quadrant(page, "Upper left").click();
+  await quadrant(page, "Upper right").click();
+  await hold(page, quadrant(page, "Lower right"));
+  await counts(page, 2, 1);
+  await expect.poll(() => [...sheet.sessions.values()][0]?.events.length).toBe(3);
+  const original = structuredClone([...sheet.sessions.values()][0].events);
+  const notes = await page.evaluate(() => window.__movementFeedbackProbe.notes.length);
+  await expect(page.getByText("Last movement: rotation", { exact: true })).toBeVisible();
+
+  await undoButton(page).click();
+  await counts(page, 2, 0);
+  await expect(page.locator(".sync-status")).toContainText("Rotation removed");
+  await expect(quadrant(page, "Lower right")).toHaveAttribute("aria-description", "0 kicks, 0 rotations");
+  await expect(page.locator(".movement-feedback")).toHaveCount(0);
+  await expect.poll(() => sheet.undos.has(original[2].id)).toBe(true);
+  await expect(page.getByText("Last movement: kick", { exact: true })).toBeVisible();
+
+  await undoButton(page).click();
+  await counts(page, 1, 0);
+  await expect(quadrant(page, "Upper right")).toHaveAttribute("aria-description", "0 kicks, 0 rotations");
+  await expect.poll(() => sheet.undos.has(original[1].id)).toBe(true);
+  await page.screenshot({ path: ".taste-skill/shots/e2e-undo-390.png", fullPage: true });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await noOverflow(page);
+  await expect(undoButton(page)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Done for now", exact: true })).toBeVisible();
+  await page.screenshot({ path: ".taste-skill/shots/e2e-undo-320.png", fullPage: true });
+
+  await undoButton(page).click();
+  await counts(page, 0, 0);
+  await expect(page.locator(".sync-status")).toContainText("Kick removed");
+  await expect(undoButton(page)).toBeDisabled();
+  await expect(page.getByText("No movements yet", { exact: true })).toBeVisible();
+  await expect.poll(() => sheet.undos.size).toBe(3);
+  expect([...sheet.sessions.values()][0].events).toHaveLength(0);
+  expect(await page.evaluate(() => window.__movementFeedbackProbe.notes.length)).toBe(notes);
+});
+
+test("confirmed corrections survive refresh and stay excluded from summary and history", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  await start(page);
+  await quadrant(page).click();
+  await hold(page, quadrant(page, "Lower right"));
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await undoButton(page).click();
+  await counts(page, 1, 0);
+  await expect.poll(() => sheet.undos.size).toBe(1);
+  await expect(page.locator(".sync-status")).toContainText("Saved");
+  await page.reload();
+  await counts(page, 1, 0);
+  await expect(page.getByText("Last movement: kick", { exact: true })).toBeVisible();
+  await expect(quadrant(page, "Lower right")).toHaveAttribute("aria-description", "0 kicks, 0 rotations");
+  await finish(page);
+  await expect(page.getByRole("heading", { name: "Lovely, little moments." })).toBeVisible();
+  await counts(page, 1, 0);
+  await expect(undoButton(page)).toHaveCount(0);
+  expect([...sheet.sessions.values()][0].events).toHaveLength(1);
+  await page.reload();
+  await page.getByRole("button", { name: "View movement history" }).click();
+  await expect(page.locator(".session-row")).toHaveCount(1);
+  await expect(page.locator(".session-row")).toContainText("1 kick");
+  await expect(page.locator(".session-row")).toContainText("0 rotations");
+  await page.locator(".session-row").click();
+  await counts(page, 1, 0);
+});
+
+test("a failed correction survives refresh and blocks completion until the undo is confirmed", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  await start(page);
+  await quadrant(page).click();
+  await hold(page, quadrant(page, "Lower right"));
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  sheet.failUndos = true;
+  await undoButton(page).click();
+  await counts(page, 1, 0);
+  await expect(page.getByRole("button", { name: "Retry saving movements" })).toBeVisible();
+  await expect(page.locator(".sync-status")).toContainText("1 undo waiting to save");
+  expect([...sheet.sessions.values()][0].events).toHaveLength(2);
+  await page.reload();
+  await counts(page, 1, 0);
+  await expect(page.getByText("Last movement: kick", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry saving movements" })).toBeVisible();
+  await finish(page);
+  await expect(page.getByRole("button", { name: "Waiting to save session" })).toBeDisabled();
+  await expect(undoButton(page)).toBeDisabled();
+  expect(sheet.completionRequests).toHaveLength(0);
+  expect([...sheet.sessions.values()][0].completedAt).toBeNull();
+
+  sheet.failUndos = false;
+  await page.getByRole("button", { name: "Retry saving movements" }).click();
+  await expect(page.getByRole("heading", { name: "Lovely, little moments." })).toBeVisible();
+  await counts(page, 1, 0);
+  expect([...sheet.sessions.values()][0].events).toHaveLength(1);
+  expect(sheet.undos.size).toBe(1);
+});
+
+test("a lost undo acknowledgement reconciles once without bringing the removed movement back", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  await start(page);
+  await quadrant(page).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  sheet.loseNextUndoAcknowledgement = true;
+  await undoButton(page).click();
+  await counts(page, 0, 0);
+  await expect(page.getByRole("button", { name: "Retry saving movements" })).toBeVisible();
+  expect(sheet.undos.size).toBe(1);
+  expect([...sheet.sessions.values()][0].events).toHaveLength(0);
+  await page.reload();
+  await counts(page, 0, 0);
+  await expect(page.locator(".sync-status")).toContainText("Saved");
+  await expect(undoButton(page)).toBeDisabled();
+  await page.reload();
+  await counts(page, 0, 0);
+  expect(sheet.undos.size).toBe(1);
+  expect([...sheet.sessions.values()][0].events).toHaveLength(0);
+  expect(new Set(sheet.undoRequests.map(undo => undo.event.id)).size).toBe(1);
+});
+
+test("undoing an in-flight movement remains removed when its original request finishes after refresh", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  await start(page);
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  sheet.holdNextEventWrite = true;
+  await quadrant(page).click();
+  await counts(page, 1, 0);
+  await expect.poll(() => sheet.heldEvent !== null).toBe(true);
+  const id = sheet.heldEvent!.id;
+  try {
+    await undoButton(page).click();
+    await counts(page, 0, 0);
+    await page.reload();
+    await counts(page, 0, 0);
+    await expect.poll(() => sheet.undos.has(id)).toBe(true);
+    sheet.releaseHeldEvent?.();
+    await expect.poll(() => sheet.heldEvent).toBeNull();
+    await expect(page.locator(".sync-status")).toContainText("Saved");
+    await page.reload();
+    await counts(page, 0, 0);
+    await expect(undoButton(page)).toBeDisabled();
+    expect([...sheet.sessions.values()][0].events).toHaveLength(0);
+    expect([...sheet.sessions.values()][0].undoneEventIds).toContain(id);
+  } finally {
+    sheet.releaseHeldEvent?.();
+  }
+});
+
+test("a correction made before connection survives refresh and syncs without uploading an active movement", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  sheet.configured = false;
+  await start(page);
+  await quadrant(page).click();
+  await counts(page, 1, 0);
+  await undoButton(page).click();
+  await counts(page, 0, 0);
+  await expect(page.locator(".sync-status")).toContainText("1 undo waiting to save");
+  expect(sheet.sessions.size).toBe(0);
+  await page.reload();
+  await counts(page, 0, 0);
+  await expect(undoButton(page)).toBeDisabled();
+  sheet.configured = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator(".sync-status")).toContainText("Saved");
+  await expect.poll(() => sheet.undos.size).toBe(1);
+  expect([...sheet.sessions.values()][0].events).toHaveLength(0);
+  expect(sheet.eventRequests).toBe(0);
+});
+
+test("recovery storage failure rejects undo without decrementing or sending a correction", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  await start(page);
+  await quadrant(page).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new DOMException("Storage unavailable", "QuotaExceededError"); }; });
+  await undoButton(page).click();
+  await counts(page, 1, 0);
+  await expect(page.locator("main").getByRole("alert")).toContainText("Your browser couldn’t keep a recovery copy");
+  await expect(undoButton(page)).toBeDisabled();
+  expect(sheet.undoRequests).toHaveLength(0);
+  expect([...sheet.sessions.values()][0].events).toHaveLength(1);
 });
 
 test("session intensity requires a choice and can be cancelled without completing or changing movements", async ({ page, context }) => {
@@ -380,6 +614,7 @@ test("completion waits for unsaved movements before showing a saved summary", as
   await quadrant(page).click();
   await finish(page);
   await expect(page.getByRole("button", { name: "Waiting to save session" })).toBeDisabled();
+  await expect(undoButton(page)).toBeDisabled();
   await expect(page.getByRole("heading", { name: "Lovely, little moments." })).toHaveCount(0);
   expect([...sheet.sessions.values()][0].completedAt).toBeNull();
   sheet.failEvents = false;
@@ -464,6 +699,7 @@ test("a second tab cannot record, then takes ownership after the first tab close
   await second.goto("/");
   await expect(second.getByText("Your tracker is open in another tab. Use that tab to keep recording.")).toBeVisible();
   await expect(second.getByRole("button", { name: "Done for now" })).toBeDisabled();
+  await expect(undoButton(second)).toBeDisabled();
   await expect(quadrant(second)).toHaveCount(0);
   await page.close();
   await expect(quadrant(second)).toBeVisible({ timeout: 7_000 });

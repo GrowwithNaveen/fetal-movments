@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft, BarChart3, Check, CloudOff, Footprints, Heart, LoaderCircle, Play, RefreshCw, Volume2, VolumeX } from "lucide-react";
+import { ArrowLeft, BarChart3, Check, CloudOff, Footprints, Heart, LoaderCircle, Play, RefreshCw, Undo2, Volume2, VolumeX } from "lucide-react";
 import { Belly } from "@/components/belly";
 import { BabyRotation } from "@/components/icons";
 import { SessionIntensityBadge, SessionIntensityPrompt } from "@/components/session-intensity";
@@ -9,7 +9,7 @@ import { MovementCounters } from "@/components/movement-counts";
 import { History } from "@/components/history";
 import { useTracker } from "@/hooks/use-tracker";
 import { useMovementFeedback } from "@/hooks/use-movement-feedback";
-import { type Session, countMovements } from "@/lib/types";
+import { type MovementType, type Session, countMovements } from "@/lib/types";
 
 type View = "tracking" | "history" | "summary";
 
@@ -20,6 +20,8 @@ export function TrackerApp() {
   const [summary, setSummary] = useState<Session | null>(null);
   const [summaryFromHistory, setSummaryFromHistory] = useState(false);
   const [intensityPrompt, setIntensityPrompt] = useState(false);
+  const [undoNotice, setUndoNotice] = useState("");
+  const [feedbackReset, setFeedbackReset] = useState(0);
 
   useEffect(() => {
     if (tracker.completedSession) {
@@ -33,6 +35,13 @@ export function TrackerApp() {
   const counts = countMovements(tracker.session?.events || []);
   const active = !!tracker.session;
   const blocked = !tracker.hydrated || tracker.readOnly || !!tracker.storageError;
+  const lastMovement = tracker.lastMovement;
+
+  function undoLast() {
+    if (!lastMovement || !tracker.undoLastMovement()) return;
+    setUndoNotice(`${lastMovement.type === "kick" ? "Kick" : "Rotation"} removed`);
+    setFeedbackReset((value) => value + 1);
+  }
 
   async function startNewSession() {
     feedback.prepareFeedback();
@@ -41,6 +50,7 @@ export function TrackerApp() {
     setView("tracking");
     setSummary(null);
     setIntensityPrompt(false);
+    setUndoNotice("");
   }
 
   function back() {
@@ -67,9 +77,14 @@ export function TrackerApp() {
         <Belly
           interactive={active && !tracker.completing && !blocked && !intensityPrompt}
           counts={active ? counts : undefined}
-          onMovement={tracker.recordMovement}
+          onMovement={(type, quadrant) => {
+            const recorded = tracker.recordMovement(type, quadrant);
+            if (recorded) setUndoNotice("");
+            return recorded;
+          }}
           onInteractionStart={feedback.prepareFeedback}
           onFeedback={feedback.playFeedback}
+          feedbackReset={feedbackReset}
           startControl={!active ? <button className="primary-button start-session" disabled={blocked} aria-busy={!tracker.hydrated} onClick={startNewSession}>{!tracker.hydrated ? <LoaderCircle className="spin" size={18} /> : <Play size={18} fill="currentColor" strokeWidth={1.5} />}Start session</button> : undefined}
         />
         {active && <MovementCounters counts={counts} />}
@@ -79,12 +94,18 @@ export function TrackerApp() {
           {tracker.error && tracker.configured !== false && <div className="save-error" role="alert"><p>{tracker.error}</p><button className="retry-button" onClick={tracker.retrySync} aria-label="Retry saving movements"><RefreshCw size={15} />Retry saving</button></div>}
           {tracker.configured === false && <div className="setup-notice"><CloudOff size={17} /><p><strong>Google Sheets isn’t connected yet.</strong>{active ? " Your movements stay on this browser, waiting to sync. Connect your sheet to save and finish this session." : " You can try the tracker. Movements will wait in this browser until your sheet is connected."}</p></div>}
           {active && <>
-            <button className="secondary-button finish-session" disabled={tracker.completing || blocked} onClick={() => setIntensityPrompt(true)}>
-              {tracker.completing ? tracker.syncing ? <><LoaderCircle className="spin" size={18} />Saving your session…</> : <><CloudOff size={18} />Waiting to save session</> : "Done for now"}
-            </button>
+            <div className="last-movement">
+              {lastMovement ? <><MovementMark type={lastMovement.type} /><span>Last movement: {lastMovement.type}</span></> : <span>No movements yet</span>}
+            </div>
+            <div className="tracking-actions">
+              <button className="undo-button" disabled={!lastMovement || tracker.completing || blocked || intensityPrompt} onClick={undoLast}><Undo2 size={19} strokeWidth={1.7} />Undo last</button>
+              <button className="secondary-button finish-session" disabled={tracker.completing || blocked} onClick={() => setIntensityPrompt(true)}>
+                {tracker.completing ? tracker.syncing ? <><LoaderCircle className="spin" size={18} />Saving your session…</> : <><CloudOff size={18} />Waiting to save session</> : "Done for now"}
+              </button>
+            </div>
             <div className={`sync-status ${tracker.hasPending || tracker.error ? "pending" : ""}`} role="status">
               {tracker.syncing ? <LoaderCircle size={15} className="spin" /> : tracker.hasPending || tracker.error ? <CloudOff size={15} /> : <Check size={15} />}
-              <span>{tracker.syncing ? "Saving…" : tracker.pendingCount > 0 ? `${tracker.pendingCount} ${tracker.pendingCount === 1 ? "movement" : "movements"} waiting to save` : tracker.hasPending || tracker.error ? "Session waiting to save" : "Saved"}</span>
+              <span>{undoNotice && <>{undoNotice} · </>}{tracker.syncing ? "Saving…" : tracker.pendingUndoCount > 0 ? `${tracker.pendingUndoCount} ${tracker.pendingUndoCount === 1 ? "undo" : "undos"} waiting to save` : tracker.pendingCount > 0 ? `${tracker.pendingCount} ${tracker.pendingCount === 1 ? "movement" : "movements"} waiting to save` : tracker.hasPending || tracker.error ? "Session waiting to save" : "Saved"}</span>
             </div>
           </>}
         </>}
@@ -106,4 +127,8 @@ export function TrackerApp() {
       {intensityPrompt && active && !tracker.completing && <SessionIntensityPrompt onCancel={() => setIntensityPrompt(false)} onSave={(intensity) => { void tracker.completeSession(intensity); }} disabled={blocked} error={tracker.storageError} />}
     </main>
   </div>;
+}
+
+function MovementMark({ type }: { type: MovementType }) {
+  return type === "kick" ? <Footprints className="kick-ink" size={18} strokeWidth={1.7} /> : <BabyRotation className="rotation-ink" size={21} strokeWidth={1.65} />;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acknowledgeEvent, addMovement, createRecovery, mergeRemoteSession, parseRecovery, pendingEvents, requestCompletion, assertCompletionIntensity } from "../src/lib/recovery";
+import { acknowledgeEvent, acknowledgeUndo, addMovement, createRecovery, hasPendingRecovery, isMovementUndo, mergeRemoteSession, parseRecovery, pendingEvents, pendingUndos, requestCompletion, assertCompletionIntensity, assertCompletionUndos, undoLastMovement } from "../src/lib/recovery";
 import type { MovementEvent, Session } from "../src/lib/types";
 
 const session: Session = { id: "session-one", startedAt: "2026-12-02T08:00:00.000Z", completedAt: null, events: [] };
@@ -77,5 +77,108 @@ describe("the temporary recovery outbox", () => {
   it("rejects records from a different session", () => {
     expect(() => addMovement(createRecovery(session), { ...first, sessionId: "other" })).toThrow("different session");
     expect(() => mergeRemoteSession(createRecovery(session), { ...session, id: "other" })).toThrow("different session");
+  });
+
+  it("recovers an offline undo with the original payload and corrected counts intact", () => {
+    const queued = addMovement(addMovement(createRecovery(session, true), first), second);
+    const removed = undoLastMovement(queued, "2026-12-02T08:03:00.000Z");
+    expect(removed.session.events).toEqual([first]);
+    expect(removed.session.undoneEventIds).toEqual([second.id]);
+    expect(pendingEvents(removed)).toEqual([first]);
+    expect(pendingUndos(removed)).toEqual([{ event: second, undoneAt: "2026-12-02T08:03:00.000Z" }]);
+    expect(hasPendingRecovery(removed)).toBe(true);
+    expect(parseRecovery(JSON.stringify(removed))).toEqual(removed);
+    expect(queued.session.events).toEqual([first, second]);
+  });
+
+  it("undoes rapid consecutive movements latest-first and stops when the session is empty", () => {
+    const queued = addMovement(addMovement(createRecovery(session), first), second);
+    const once = undoLastMovement(queued, "2026-12-02T08:03:00.000Z");
+    const twice = undoLastMovement(once, "2026-12-02T08:03:00.001Z");
+    expect(twice.session.events).toEqual([]);
+    expect(pendingEvents(twice)).toEqual([]);
+    expect(pendingUndos(twice).map(undo => undo.event.id)).toEqual([second.id, first.id]);
+    expect(undoLastMovement(twice, "2026-12-02T08:03:00.002Z")).toBe(twice);
+  });
+
+  it("does not resurrect a removed movement from stale server reads before or after acknowledgement", () => {
+    const active = { ...session, events: [first, second] };
+    const removed = undoLastMovement(createRecovery(active, true), "2026-12-02T08:03:00.000Z");
+    const staleMerge = mergeRemoteSession(removed, active);
+    expect(staleMerge.session.events).toEqual([first]);
+    const confirmed = acknowledgeUndo(staleMerge, pendingUndos(staleMerge)[0]);
+    expect(pendingUndos(confirmed)).toEqual([]);
+    expect(hasPendingRecovery(confirmed)).toBe(false);
+    const afterRefresh = mergeRemoteSession(parseRecovery(JSON.stringify(confirmed)), active);
+    expect(afterRefresh.session.events).toEqual([first]);
+    expect(afterRefresh.session.undoneEventIds).toEqual([second.id]);
+  });
+
+  it("honors a remote tombstone even if its original movement was still waiting to upload locally", () => {
+    const local = addMovement(createRecovery(session), first);
+    const merged = mergeRemoteSession(local, { ...session, events: [], undoneEventIds: [first.id] });
+    expect(merged.session.events).toEqual([]);
+    expect(pendingEvents(merged)).toEqual([]);
+    expect(merged.session.undoneEventIds).toEqual([first.id]);
+    expect(hasPendingRecovery(merged)).toBe(false);
+    expect(() => addMovement(merged, first)).toThrow("already removed");
+  });
+
+  it("ignores the late original upload acknowledgement after the user has undone that movement", () => {
+    const removed = undoLastMovement(addMovement(createRecovery(session, true), first), "2026-12-02T08:03:00.000Z");
+    expect(acknowledgeEvent(removed, first.id)).toBe(removed);
+    const acknowledged = acknowledgeUndo(removed, pendingUndos(removed)[0]);
+    expect(acknowledgeUndo(acknowledged, pendingUndos(removed)[0])).toBe(acknowledged);
+    expect(acknowledged.session.events).toEqual([]);
+    expect(hasPendingRecovery(acknowledged)).toBe(false);
+  });
+
+  it("accepts a retry's earlier canonical removal time but rejects changed event data or a later time", () => {
+    const removed = undoLastMovement(createRecovery({ ...session, events: [second] }, true), "2026-12-02T08:05:00.000Z");
+    const undo = pendingUndos(removed)[0];
+    const acknowledged = acknowledgeUndo(removed, { ...undo, undoneAt: "2026-12-02T08:04:00.000Z" });
+    expect(pendingUndos(acknowledged)).toEqual([]);
+    expect(() => acknowledgeUndo(removed, { ...undo, undoneAt: "2026-12-02T08:06:00.000Z" })).toThrow("confirm this movement removal");
+    expect(() => acknowledgeUndo(removed, { ...undo, event: { ...second, type: "kick" } })).toThrow();
+    expect(() => acknowledgeUndo(removed, { ...undo, event: { ...second, sessionId: "another-session" } })).toThrow();
+    expect(acknowledgeUndo(removed, { ...undo, event: first })).toBe(removed);
+    expect(pendingUndos(removed)).toEqual([undo]);
+  });
+
+  it("requires removal confirmation before clearing completion and rejects reappearing movements", () => {
+    const removed = undoLastMovement(createRecovery({ ...session, events: [first, second] }, true), "2026-12-02T08:03:00.000Z");
+    const completing = requestCompletion(removed, 2, "2026-12-02T08:04:00.000Z");
+    const canonical = { ...completing.session, completedAt: completing.completionRequestedAt };
+    expect(() => assertCompletionUndos(completing, canonical)).toThrow("confirm every movement removal");
+    const acknowledged = acknowledgeUndo(completing, pendingUndos(completing)[0]);
+    expect(() => assertCompletionUndos(acknowledged, canonical)).not.toThrow();
+    expect(() => assertCompletionUndos(acknowledged, { ...canonical, undoneEventIds: [] })).toThrow();
+    expect(() => assertCompletionUndos(acknowledged, { ...canonical, events: [first, second] })).toThrow();
+    expect(() => undoLastMovement(completing, "2026-12-02T08:05:00.000Z")).toThrow("being completed");
+  });
+
+  it("keeps a chosen intensity and queued removal through remote merges during completion", () => {
+    const removed = undoLastMovement(addMovement(createRecovery(session), first), "2026-12-02T08:03:00.000Z");
+    const completing = requestCompletion(removed, 3, "2026-12-02T08:04:00.000Z");
+    const merged = mergeRemoteSession(completing, { ...session, events: [first] });
+    expect(merged.session.events).toEqual([]);
+    expect(merged.session.intensity).toBe(3);
+    expect(merged.completionRequestedAt).toBe(completing.completionRequestedAt);
+    expect(pendingUndos(merged)).toEqual(pendingUndos(completing));
+  });
+
+  it("keeps legacy recovery readable and refuses invalid or conflicting removal records", () => {
+    expect(parseRecovery(JSON.stringify(createRecovery(session))).pendingUndos).toBeUndefined();
+    const removed = undoLastMovement(createRecovery({ ...session, events: [first] }), "2026-12-02T08:03:00.000Z");
+    const undo = pendingUndos(removed)[0];
+    expect(isMovementUndo({ ...undo, undoneAt: "2026-12-02T07:59:00.000Z" })).toBe(false);
+    for (const invalid of [
+      { ...removed, pendingUndos: [{ ...undo, undoneAt: "not-a-date" }] },
+      { ...removed, pendingUndos: [{ ...undo, event: { ...first, sessionId: "other" } }] },
+      { ...removed, pendingUndos: [undo, undo] },
+      { ...removed, session: { ...removed.session, undoneEventIds: [] } },
+      { ...removed, session: { ...removed.session, events: [first] } },
+      { ...removed, session: { ...removed.session, undoneEventIds: [first.id, first.id] } }
+    ]) expect(() => parseRecovery(JSON.stringify(invalid))).toThrow();
   });
 });

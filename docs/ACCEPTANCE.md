@@ -2,6 +2,16 @@
 
 This file distinguishes implemented behaviour from verification. The configured service account now has Editor access to the Google Sheet. Live authentication, movement writes, evaluated spreadsheet totals, completed-session reads, and history have been verified against the real spreadsheet.
 
+## Persistent Undo revision — local review
+
+The user approved the persistent Undo design and requested implementation without a GitHub push. Active tracking shows the latest movement above side-by-side **Undo last** and **Done for now** controls. Undo removes the newest kick or rotation, updates both regional and session totals, cancels stale +1 feedback, and announces which movement was removed. It is disabled before the first movement, after all entries are undone, during completion, and when recording is blocked.
+
+Corrections are persisted locally before the visible count changes. The original event and removal request survive refresh, failed saves, lost acknowledgements, and an original upload still in flight. Stable event IDs and a durable undo ledger prevent resurrection. Completion waits for removals and verifies their server confirmation before clearing recovery. Completed sessions cannot be newly edited through Undo.
+
+Google Sheets retains its original five **Events** columns. **UndoEvents** holds the full original movement and first removal timestamp; the canonical Events row retains its UUID and other movement fields while its session link is cleared. Existing COUNTIFS exclude it, and even older upload retries cannot recreate that UUID as an active movement. Retries repair partially applied corrections, and completion repairs any durable ledger corrections before confirming totals. The currently published version can keep reading its original sheet layout.
+
+During review, a local preview refresh briefly added an unused header from an early draft. The empty header was removed, all original movement rows were verified unchanged, and read-only checks confirmed the published status/history endpoints still succeed. No draft-specific repair code remains. Automated Undo scenarios use isolated API fixtures rather than live movement writes.
+
 ## Personal greeting and session intensity — 2 December 2026
 
 The local header now says **Hi, Sowmya!** with **Let’s track your little one.** below it; the previous brand mark and duplicated welcome heading are removed. During tracking, the secondary line asks where the movement was felt. An original baby-in-orbit SVG replaces the generic rotation arrow in the guide, region counts, and visual feedback.
@@ -18,7 +28,7 @@ Typography uses self-hosted Nunito at weights 400–700: 26px main heading, 14px
 
 Accepted kicks use one soft note and a short vibration; rotations use two notes and a distinct short vibration pattern. Sound is unlocked by a user gesture. The speaker button remembers the sound preference independently of recovery data. Muting leaves vibration enabled; unavailable or blocked feedback cannot prevent tracking or saving. Actual speaker loudness and physical vibration still need checking on the user's phone; vibration is not available in every browser/device.
 
-Current local checks include 97 unit tests, TypeScript, a successful production build, and 16 browser scenarios. Added browser checks cover the inert pre-start belly, centered start control, hidden position labels, distinct sound/haptics after accepted movements, remembered mute, optional API failures, and session intensity. Saving/retry, refresh recovery, completion, mouse/touch/keyboard, cancellation, history, and multi-tab ownership remain covered. Browser checks intercept API requests with test-only fixtures; this revision does not add test records to the live sheet. See [VISUAL-REVIEW.md](VISUAL-REVIEW.md) for the visual audit and retained compact-app exceptions.
+Current local checks include 119 unit tests, TypeScript, a successful production build, and 23 browser scenarios. Added browser checks cover the inert pre-start belly, centered start control, hidden position labels, distinct sound/haptics after accepted movements, remembered mute, optional API failures, and session intensity. Saving/retry, refresh recovery, completion, mouse/touch/keyboard, cancellation, history, and multi-tab ownership remain covered. Browser checks intercept API requests with test-only fixtures; this revision does not add test records to the live sheet. See [VISUAL-REVIEW.md](VISUAL-REVIEW.md) for the visual audit and retained compact-app exceptions.
 
 ## Live verification — 2 December 2026
 
@@ -44,18 +54,18 @@ The unit, TypeScript, build, and browser checks below passed. Browser scenarios 
 | Check | Status | Evidence |
 | --- | --- | --- |
 | TypeScript | Passed | `npm run typecheck` |
-| Recovery tests | Passed | 10 tests, including pending intensity round-trip/merge, confirmation safeguards, legacy recovery, and the original movement recovery checks |
-| Backend tests | Passed | 18 tests, including additive schema migration, intensity persistence/validation, duplicate retries, lost acknowledgements, and completion serialization |
+| Recovery tests | Passed | 19 tests, including durable undo queues, stale-response filtering, acknowledgement validation, completion safeguards, legacy recovery, and intensity |
+| Backend tests | Passed | 31 tests, including compatible undo ledger storage, lost acknowledgements, original/undo races, schema preservation, intensity, and completion repair |
 | Origin validation tests | Passed | 33 tests, including the normalized-host regression, HTTPS/ports/IPv6, and rejected cross-site or spoofed origins |
 | Credential and connection tests | Passed | 26 tests for pasted key formats, safe key validation, and distinct sign-in/network/timeout/access errors; generated test keys and mocked network only |
-| Full unit test suite | Passed | `npm test` — 97 tests, including eight new intensity schema/persistence/recovery checks |
-| Browser interaction tests | Passed | `npm run test:e2e` — 16 scenarios using test-only HTTP fixtures, including required/cancellable intensity, rating retry/refresh, start state, sound/haptics, gestures, recovery, history, and tab ownership |
+| Full unit test suite | Passed | `npm test` — 119 tests, including Undo ledger/recovery and legacy compatibility |
+| Browser interaction tests | Passed | `npm run test:e2e` — 23 scenarios with isolated fixtures, including newest-first undo, refresh/retry, in-flight and offline corrections, history accuracy, intensity, feedback, gestures, and tab ownership |
 | Production build | Passed | `npm run build` — Next.js 16.4.6 |
 | Responsive overflow checks | Passed | Browser checks at 320, 390, 768, and 1440 px widths |
 | Final compact-layout visual review | Passed | Inspected welcome, tracking, summary, and history screenshots, including the approved illustration and revised typography |
-| Final production browser checks | Passed | All 16 scenarios passed against `next start`, including required intensity, keyboard wrapping/cancellation, refresh/retry, and saved summary/history |
-| Production performance | Passed with a warning | 0 failures at 390/1440 px; approximately 331–332 KiB transfer, no long tasks or broken requests, layout shift 0.000; parsed JavaScript size warning retained |
-| Presentation-template audit | Reviewed exceptions | 9 presentation/copy findings retained for the approved compact app and personal greeting; start-screen contrast, font loading, focus, collision, and touch-size checks pass. Details in [VISUAL-REVIEW.md](VISUAL-REVIEW.md) |
+| Final production browser checks | Passed | All 23 scenarios passed against `next start`, including persistent Undo, delayed/original uploads, corrections across refresh/retry, intensity, and saved summary/history |
+| Production performance | Passed with a warning | 0 failures at 390/1440 px; approximately 331–348 KiB transfer, no long tasks or broken requests, layout shift 0.000; parsed JavaScript size warning retained |
+| Presentation-template audit | Reviewed exceptions | 11 presentation/hierarchy findings retained for the approved compact app and persistent Undo layout; start-screen contrast, font loading, focus, collision, and touch-size checks pass. Details in [VISUAL-REVIEW.md](VISUAL-REVIEW.md) |
 
 ## Local HTTP smoke checks
 
@@ -120,4 +130,4 @@ The following items have been checked in the source; browser and live persistenc
 - [x] No thresholds, movement targets, health assessments, timers, or extra features are introduced.
 - [x] Production records use Google Sheets; browser storage is a recovery mechanism.
 - [x] Credentials are server-only environment variables; `.env.local` and downloaded key material must remain out of Git.
-- [x] The user approved publishing the latest illustration, feedback, welcome, and intensity revision to GitHub. Google Sheets remains the backend; no Supabase or public-account implementation is included.
+- [x] The user published the earlier illustration, feedback, welcome, and intensity revision. The new Undo revision remains local until explicit confirmation. Google Sheets remains the backend; no Supabase or public-account implementation is included.

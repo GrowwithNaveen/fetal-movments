@@ -15,12 +15,17 @@ export interface MovementEvent {
   quadrant: Quadrant;
   recordedAt: string;
 }
+export interface MovementUndo {
+  event: MovementEvent;
+  undoneAt: string;
+}
 export interface Session {
   id: string;
   startedAt: string;
   completedAt: string | null;
   intensity?: SessionIntensity | null;
   events: MovementEvent[];
+  undoneEventIds?: string[];
 }
 export interface Counts { kicks: number; rotations: number }
 export interface SessionCounts extends Counts { quadrants: Record<Quadrant, Counts> }

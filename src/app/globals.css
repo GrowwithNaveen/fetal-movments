@@ -76,7 +76,12 @@ button.quadrant:active::before, .quadrant.is-holding::before, .quadrant.is-highl
 .secondary-button { padding: 0 20px; border: 1px solid #bf957b; background: transparent; }
 .secondary-button:hover:enabled { background: #faf0e7; transform: translateY(-2px); }
 .secondary-button:active:enabled { transform: translateY(1px); }
-.finish-session { width: 100%; margin-top: 16px; }
+.last-movement { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 24px; margin: 16px 0 12px; color: var(--muted); font-size: 14px; font-weight: 500; }
+.tracking-actions { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 10px; }
+.undo-button { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 52px; padding: 10px 8px; border-radius: 16px; background: #fce6d8; color: var(--peach-dark); font-size: 15px; font-weight: 600; transition: background .2s, transform .2s; }
+.undo-button:hover:enabled { background: #f5d4bf; transform: translateY(-2px); }
+.undo-button:active:enabled { transform: translateY(1px); }
+.finish-session { width: 100%; padding: 10px 8px; font-size: 16px; line-height: 1.35; }
 .movement-counters { display: flex; align-items: center; justify-content: space-evenly; gap: 20px; margin: 12px 0 0; padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .counter { display: flex; align-items: baseline; justify-content: center; gap: 7px; min-width: 0; }
 .counter.kicks { color: var(--kick); }

@@ -1,19 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { SheetsStore, SESSION_HEADERS, LEGACY_SESSION_HEADERS, EVENT_HEADERS, type CellValue, type SheetTransport } from "../src/lib/server/sheets-store";
-import { countMovements, type MovementEvent } from "../src/lib/types";
-import { validateEvent, validateId, validateTimestamp, validateIntensity } from "../src/lib/server/validation";
+import { SheetsStore, SESSION_HEADERS, LEGACY_SESSION_HEADERS, EVENT_HEADERS, LEGACY_EVENT_HEADERS, UNDO_HEADERS, type CellValue, type SheetTransport } from "../src/lib/server/sheets-store";
+import { countMovements, QUADRANTS, type MovementEvent } from "../src/lib/types";
+import { validateEvent, validateId, validateTimestamp, validateIntensity, validateUndo } from "../src/lib/server/validation";
 
 type Tab = { id: number; rows: CellValue[][]; columnCount?: number };
 class MemorySheets implements SheetTransport {
-  tabs = new Map<string, Tab>([["Sessions", { id: 1, rows: [SESSION_HEADERS] }], ["Events", { id: 2, rows: [EVENT_HEADERS] }]]);
+  tabs = new Map<string, Tab>([["Sessions", { id: 1, rows: [SESSION_HEADERS] }], ["Events", { id: 2, rows: [EVENT_HEADERS] }], ["UndoEvents", { id: 3, rows: [UNDO_HEADERS] }]]);
   batches: Record<string, unknown>[][] = [];
   loseNextAppendResponse = false;
+  failNextUndoUpdate = false;
 
   async request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
     if (method === "GET" && path.startsWith("?fields=")) return { sheets: Array.from(this.tabs, ([title, tab]) => ({ properties: { title, sheetId: tab.id, gridProperties: { columnCount: tab.columnCount ?? 26 } } })) } as T;
-    if (method === "GET" && path.startsWith("/values:batchGet")) return { valueRanges: ["Sessions", "Events"].map((title) => ({ values: structuredClone(this.tabs.get(title)?.rows ?? []) })) } as T;
+    if (method === "GET" && path.startsWith("/values:batchGet")) return { valueRanges: ["Sessions", "Events", "UndoEvents"].map((title) => ({ values: structuredClone(this.tabs.get(title)?.rows ?? []).map(row => { while (row.at(-1) === "") row.pop(); return row; }) })) } as T;
     if (method !== "POST" || path !== ":batchUpdate") throw new Error(`Unexpected ${method} ${path}`);
     const requests = (body as { requests: Record<string, unknown>[] }).requests;
+    if (this.failNextUndoUpdate && requests.some(request => (request.updateCells as { start?: { sheetId: number; columnIndex: number } } | undefined)?.start?.sheetId === 2 && (request.updateCells as { start?: { columnIndex: number } }).start?.columnIndex === 1)) {
+      this.failNextUndoUpdate = false;
+      throw new Error("Undo update failed before commit");
+    }
     const next = structuredClone(this.tabs);
     const tabById = (id: number) => {
       const tab = Array.from(next.values()).find((candidate) => candidate.id === id);
@@ -76,6 +81,7 @@ describe("Google Sheets persistence", () => {
     await new SheetsStore(sheets).listSessions();
     expect(sheets.tabs.get("Sessions")?.rows[0]).toEqual(SESSION_HEADERS);
     expect(sheets.tabs.get("Events")?.rows[0]).toEqual(EVENT_HEADERS);
+    expect(sheets.tabs.get("UndoEvents")?.rows[0]).toEqual(UNDO_HEADERS);
     expect(sheets.tabs.get("Personal notes")?.rows).toEqual([["keep this"]]);
   });
 
@@ -139,6 +145,207 @@ describe("Google Sheets persistence", () => {
     sheets.tabs.get("Sessions")!.rows[1][13] = "3";
     await expect(store.getSession(id)).rejects.toMatchObject({ code: "SHEET_DATA_INVALID" });
     expect(sheets.tabs.get("Sessions")!.rows[1][13]).toBe("3");
+  });
+
+  it("adds an undo ledger without changing the five-column Events tab or its original movements", async () => {
+    const sheets = new MemorySheets();
+    sheets.tabs.delete("UndoEvents");
+    const original = [event.id, id, event.type, event.quadrant, event.recordedAt];
+    sheets.tabs.set("Events", { id: 2, columnCount: 5, rows: [LEGACY_EVENT_HEADERS.slice(), original] });
+    sheets.tabs.get("Sessions")!.rows.push([id, startedAt]);
+    const sessionsBefore = structuredClone(sheets.tabs.get("Sessions")!.rows);
+    const sessions = await new SheetsStore(sheets).listSessions();
+    expect(sessions[0].events).toEqual([event]);
+    expect(sheets.tabs.get("Events")!.rows).toEqual([EVENT_HEADERS, original]);
+    expect(sheets.tabs.get("Events")!.columnCount).toBe(5);
+    expect(sheets.tabs.get("UndoEvents")!.rows).toEqual([UNDO_HEADERS]);
+    expect(sheets.tabs.get("Sessions")!.rows).toEqual(sessionsBefore);
+  });
+
+  it("refuses foreign undo headings or unlabelled data without overwriting cells", async () => {
+    for (const rows of [
+      [[...LEGACY_EVENT_HEADERS, "private_notes"], [event.id, id, "kick", "upper_left", event.recordedAt]],
+      [LEGACY_EVENT_HEADERS.slice(), [event.id, id, "kick", "upper_left", event.recordedAt, "keep this"]],
+      [[...EVENT_HEADERS, "private_notes"], [event.id, id]]
+    ]) {
+      const sheets = new MemorySheets();
+      sheets.tabs.get("Events")!.rows = rows;
+      const before = structuredClone(sheets.tabs);
+      await expect(new SheetsStore(sheets).listSessions()).rejects.toMatchObject({ code: "SHEET_SCHEMA_INVALID" });
+      expect(sheets.tabs).toEqual(before);
+      expect(sheets.batches).toHaveLength(0);
+    }
+  });
+
+  it("undoes kicks and rotations in every quadrant while keeping original rows and excluding them from totals", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    const movements = QUADRANTS.flatMap((quadrant, index) => (["kick", "rotation"] as const).map((type, offset) => ({ ...event, id: `b9a4d1ad-832d-4faa-b5ef-${String(index * 2 + offset + 1).padStart(12, "0")}`, quadrant, type })));
+    for (const movement of movements) await store.recordEvent(movement);
+    expect(countMovements((await store.getSession(id)).events)).toMatchObject({ kicks: 4, rotations: 4 });
+    for (const movement of movements) await store.undoEvent({ event: movement, undoneAt: "2026-01-01T10:02:00.000Z" });
+    const session = await store.getSession(id);
+    expect(session.events).toEqual([]);
+    expect(session.undoneEventIds).toEqual(movements.map(movement => movement.id));
+    expect(countMovements(session.events)).toMatchObject({ kicks: 0, rotations: 0 });
+    expect(sheets.tabs.get("Events")!.rows).toHaveLength(9);
+    expect(sheets.tabs.get("Events")!.rows.slice(1).every(row => row.length === 5 && row[1] === "")).toBe(true);
+    expect(sheets.tabs.get("UndoEvents")!.rows).toHaveLength(9);
+    expect(sheets.tabs.get("UndoEvents")!.rows.slice(1).every(row => row[1] === id && row[5] === "2026-01-01T10:02:00.000Z")).toBe(true);
+    expect(sheets.tabs.get("Sessions")!.rows[1].slice(3, 13).every(formula => typeof formula === "string" && formula.includes(`Events!B2:B,"${id}"`) && !formula.includes("Events!F"))).toBe(true);
+    // The previous deployed app's parser and COUNTIFS still read exactly A:E.
+    expect(sheets.tabs.get("Events")!.rows[0]).toEqual(LEGACY_EVENT_HEADERS);
+    expect(sheets.tabs.get("Events")!.rows.slice(1).filter(row => row[1] === id)).toHaveLength(0);
+  });
+
+  it("preserves the original undo time across retries, late original uploads, and fresh server instances", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    const undo = { event, undoneAt: "2026-01-01T10:02:00.000Z" };
+    expect(await store.undoEvent(undo)).toEqual(undo);
+    expect(await new SheetsStore(sheets).recordEvent(event)).toEqual(event);
+    expect(await new SheetsStore(sheets).undoEvent({ event, undoneAt: "2026-01-01T10:03:00.000Z" })).toEqual(undo);
+    expect((await store.getSession(id)).events).toEqual([]);
+    expect(sheets.tabs.get("Events")!.rows).toHaveLength(2);
+    expect(sheets.tabs.get("Events")!.rows[1][1]).toBe("");
+    expect(sheets.tabs.get("UndoEvents")!.rows[1][5]).toBe(undo.undoneAt);
+  });
+
+  it("recovers a committed tombstone with a lost response and refreshes legacy totals on retry", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    sheets.tabs.get("Sessions")!.rows[1][3] = '=COUNTIFS(Events!B2:B,"legacy")';
+    sheets.loseNextAppendResponse = true;
+    const undo = { event, undoneAt: "2026-01-01T10:02:00.000Z" };
+    await expect(store.undoEvent(undo)).rejects.toThrow("Connection lost");
+    expect(await new SheetsStore(sheets).undoEvent(undo)).toEqual(undo);
+    expect((await store.getSession(id)).events).toEqual([]);
+    expect(sheets.tabs.get("Events")!.rows).toHaveLength(2);
+    expect(sheets.tabs.get("Sessions")!.rows[1][3]).toContain(`Events!B2:B,"${id}"`);
+  });
+
+  it("finishes an undo whose upsert succeeded but marker/formula update failed", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    sheets.tabs.get("Sessions")!.rows[1][3] = '=COUNTIFS(Events!B2:B,"legacy")';
+    sheets.failNextUndoUpdate = true;
+    const undo = { event, undoneAt: "2026-01-01T10:02:00.000Z" };
+    await expect(store.undoEvent(undo)).rejects.toThrow("Undo update failed");
+    expect(sheets.tabs.get("Events")!.rows[1][1]).toBe("");
+    expect(sheets.tabs.get("UndoEvents")!.rows[1][5]).toBe(undo.undoneAt);
+    const fresh = new SheetsStore(sheets);
+    expect(await fresh.undoEvent(undo)).toEqual(undo);
+    await fresh.recordEvent({ ...event, id: "c9a4d1ad-832d-4faa-b5ef-30d9f11f978b" });
+    const session = await fresh.getSession(id);
+    expect(session.events.map(movement => movement.id)).toEqual(["c9a4d1ad-832d-4faa-b5ef-30d9f11f978b"]);
+    expect(session.undoneEventIds).toEqual([event.id]);
+    expect(sheets.tabs.get("Sessions")!.rows[1][3]).toContain(`Events!B2:B,"${id}"`);
+  });
+
+  it("canonicalizes a duplicate tombstone before a later append can deduplicate its row", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    await store.recordEvent(event);
+    const undo = { event, undoneAt: "2026-01-01T10:02:00.000Z" };
+    sheets.tabs.get("UndoEvents")!.rows.push([event.id, id, event.type, event.quadrant, event.recordedAt, undo.undoneAt]);
+    sheets.tabs.get("Events")!.rows.push([event.id, "", event.type, event.quadrant, event.recordedAt]);
+    expect(await new SheetsStore(sheets).undoEvent(undo)).toEqual(undo);
+    expect(sheets.tabs.get("Events")!.rows[1][1]).toBe("");
+    await store.recordEvent({ ...event, id: "c9a4d1ad-832d-4faa-b5ef-30d9f11f978b" });
+    expect(sheets.tabs.get("Events")!.rows.filter(row => row[0] === event.id)).toHaveLength(1);
+    const session = await store.getSession(id);
+    expect(session.events).not.toContainEqual(event);
+    expect(session.undoneEventIds).toEqual([event.id]);
+  });
+
+  it("keeps an undo durable when independent servers receive the original and undo together", async () => {
+    for (const undoFirst of [false, true]) {
+      const sheets = new MemorySheets();
+      const first = new SheetsStore(sheets);
+      const second = new SheetsStore(sheets);
+      await first.createSession(id, startedAt);
+      const undo = { event, undoneAt: "2026-01-01T10:02:00.000Z" };
+      if (undoFirst) await Promise.all([first.undoEvent(undo), second.recordEvent(event)]);
+      else await Promise.all([first.recordEvent(event), second.undoEvent(undo)]);
+      expect((await first.getSession(id)).events).toEqual([]);
+      expect((await first.getSession(id)).undoneEventIds).toEqual([event.id]);
+      expect(sheets.tabs.get("Events")!.rows).toHaveLength(2);
+    }
+  });
+
+  it("does not change other records, session timestamps, or intensity when undoing", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    await store.recordEvent(event);
+    const otherId = "d9a4d1ad-832d-4faa-b5ef-30d9f11f978b";
+    const other = { ...event, id: "e9a4d1ad-832d-4faa-b5ef-30d9f11f978b", sessionId: otherId };
+    await store.createSession(otherId, startedAt);
+    await store.recordEvent(other);
+    const otherSessionBefore = structuredClone(sheets.tabs.get("Sessions")!.rows[2]);
+    const otherEventBefore = structuredClone(sheets.tabs.get("Events")!.rows[2]);
+    sheets.tabs.get("Sessions")!.rows[1][13] = 3;
+    await store.undoEvent({ event, undoneAt: "2026-01-01T10:02:00.000Z" });
+    expect(sheets.tabs.get("Sessions")!.rows[1].slice(0, 3)).toEqual([id, startedAt, ""]);
+    expect(sheets.tabs.get("Sessions")!.rows[1][13]).toBe(3);
+    expect(sheets.tabs.get("Sessions")!.rows[2]).toEqual(otherSessionBefore);
+    expect(sheets.tabs.get("Events")!.rows[2]).toEqual(otherEventBefore);
+  });
+
+  it("repairs durable ledger corrections before completing or acknowledging an existing summary", async () => {
+    for (const alreadyCompleted of [false, true]) {
+      const sheets = new MemorySheets();
+      const store = new SheetsStore(sheets);
+      await store.createSession(id, startedAt);
+      await store.recordEvent(event);
+      const completedAt = "2026-01-01T10:03:00.000Z";
+      if (alreadyCompleted) {
+        sheets.tabs.get("Sessions")!.rows[1][2] = completedAt;
+        sheets.tabs.get("Sessions")!.rows[1][13] = 2;
+      }
+      sheets.tabs.get("UndoEvents")!.rows.push([event.id, id, event.type, event.quadrant, event.recordedAt, "2026-01-01T10:02:00.000Z"]);
+      // The ledger is durable, but an interrupted request left the old row active.
+      expect(sheets.tabs.get("Events")!.rows[1][1]).toBe(id);
+      const summary = await new SheetsStore(sheets).completeSession(id, "2026-01-01T10:04:00.000Z", 3);
+      expect(summary.events).toEqual([]);
+      expect(summary.undoneEventIds).toEqual([event.id]);
+      expect(sheets.tabs.get("Events")!.rows[1][1]).toBe("");
+      expect(summary.completedAt).toBe(alreadyCompleted ? completedAt : "2026-01-01T10:04:00.000Z");
+      expect(summary.intensity).toBe(alreadyCompleted ? 2 : 3);
+      expect(sheets.tabs.get("Events")!.rows.slice(1).filter(row => row[1] === id)).toHaveLength(0);
+      expect(sheets.tabs.get("Sessions")!.rows[1][3]).toContain(`Events!B2:B,"${id}"`);
+    }
+  });
+
+  it("rejects conflicts and new undo requests after completion, but acknowledges an already saved undo", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    await store.recordEvent(event);
+    const undoneAt = "2026-01-01T10:02:00.000Z";
+    await expect(store.undoEvent({ event: { ...event, type: "rotation" }, undoneAt })).rejects.toMatchObject({ code: "ID_CONFLICT" });
+    await expect(store.undoEvent({ event, undoneAt: startedAt })).rejects.toMatchObject({ code: "INVALID_RECORD" });
+    await store.undoEvent({ event, undoneAt });
+    await store.completeSession(id, "2026-01-01T10:03:00.000Z", 2);
+    expect(await store.undoEvent({ event, undoneAt })).toEqual({ event, undoneAt });
+    await expect(store.undoEvent({ event: { ...event, id: "c9a4d1ad-832d-4faa-b5ef-30d9f11f978b" }, undoneAt })).rejects.toMatchObject({ code: "SESSION_COMPLETED" });
+    expect((await store.getSession(id)).intensity).toBe(2);
+  });
+
+  it("rejects malformed stored undo timestamps", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    await store.recordEvent(event);
+    for (const marker of ["invalid", 3, startedAt]) {
+      sheets.tabs.get("UndoEvents")!.rows[1] = [event.id, id, event.type, event.quadrant, event.recordedAt, marker];
+      await expect(store.getSession(id)).rejects.toMatchObject({ code: "SHEET_DATA_INVALID" });
+    }
   });
 
   it("creates an independent session and uses formulas for persisted totals", async () => {
@@ -241,6 +448,13 @@ describe("Google Sheets persistence", () => {
 });
 
 describe("record validation", () => {
+  it("validates the undo movement, route identity, and chronology", () => {
+    const undo = { event, undoneAt: "2026-01-01T10:02:00Z" };
+    expect(validateUndo(undo, id, event.id)).toEqual({ event, undoneAt: "2026-01-01T10:02:00.000Z" });
+    for (const value of [null, {}, { event }, { event, undoneAt: startedAt }, { event: { ...event, type: "other" }, undoneAt: undo.undoneAt }]) expect(() => validateUndo(value, id, event.id)).toThrow();
+    expect(() => validateUndo(undo, "d9a4d1ad-832d-4faa-b5ef-30d9f11f978b", event.id)).toThrow();
+    expect(() => validateUndo(undo, id, "c9a4d1ad-832d-4faa-b5ef-30d9f11f978b")).toThrow();
+  });
   it("accepts only numeric intensity levels and permits missing values for legacy retries", async () => {
     for (const value of [1, 2, 3] as const) expect(validateIntensity(value)).toBe(value);
     expect(validateIntensity(undefined)).toBeUndefined();

@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizePrivateKey } from "../src/lib/server/private-key";
-import { EVENT_HEADERS, SESSION_HEADERS } from "../src/lib/server/sheets-store";
+import { EVENT_HEADERS, SESSION_HEADERS, UNDO_HEADERS } from "../src/lib/server/sheets-store";
 
 const { getAccessToken, jwtOptions } = vi.hoisted(() => ({ getAccessToken: vi.fn(), jwtOptions: vi.fn() }));
 vi.mock("server-only", () => ({}));
@@ -87,9 +87,9 @@ describe("Google Sheets connection failures", () => {
   it("passes a normalized key to auth and reads sessions successfully", async () => {
     vi.stubEnv("GOOGLE_PRIVATE_KEY", JSON.stringify(privateKey));
     fetchMock
-      .mockResolvedValueOnce(Response.json({ sheets: [{ properties: { sheetId: 1, title: "Sessions" } }, { properties: { sheetId: 2, title: "Events" } }] }))
-      .mockResolvedValueOnce(Response.json({ valueRanges: [{ values: [SESSION_HEADERS] }, { values: [EVENT_HEADERS] }] }))
-      .mockResolvedValueOnce(Response.json({ valueRanges: [{ values: [SESSION_HEADERS] }, { values: [EVENT_HEADERS] }] }));
+      .mockResolvedValueOnce(Response.json({ sheets: [{ properties: { sheetId: 1, title: "Sessions" } }, { properties: { sheetId: 2, title: "Events" } }, { properties: { sheetId: 3, title: "UndoEvents" } }] }))
+      .mockResolvedValueOnce(Response.json({ valueRanges: [{ values: [SESSION_HEADERS] }, { values: [EVENT_HEADERS] }, { values: [UNDO_HEADERS] }] }))
+      .mockResolvedValueOnce(Response.json({ valueRanges: [{ values: [SESSION_HEADERS] }, { values: [EVENT_HEADERS] }, { values: [UNDO_HEADERS] }] }));
     await expect(listSessions()).resolves.toEqual([]);
     expect(jwtOptions).toHaveBeenCalledWith(expect.objectContaining({ key: privateKey.trim() }));
     expect(fetchMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ headers: { Authorization: "Bearer test-access-token", "Content-Type": "application/json" }, cache: "no-store" }));

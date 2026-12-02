@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { isSessionIntensity, type MovementType, type Quadrant, type Session, type SessionIntensity } from "@/lib/types";
 import {
   RECOVERY_KEY, acknowledgeEvent, addMovement, createRecovery, hasPendingRecovery,
-  isMovement, isSession, mergeRemoteSession, parseRecovery, pendingEvents, requestCompletion, assertCompletionIntensity, type Recovery
+  isMovement, isMovementUndo, isSession, mergeRemoteSession, parseRecovery, pendingEvents, pendingUndos,
+  acknowledgeUndo, undoLastMovement as removeLastMovement, requestCompletion, assertCompletionIntensity, assertCompletionUndos, type Recovery
 } from "@/lib/recovery";
 
 const LOCK_NAME = "baby-movement-tracker:active-session";
@@ -117,17 +118,25 @@ export function useTracker() {
         current = mergeRemoteSession(current, response.session);
         if (!persist(current)) break;
 
-        if (current.session.completedAt) {
-          if (pendingEvents(current).length) throw new Error("This session was completed elsewhere. Your unsaved movements are still kept on this device; please keep this page open.");
-          const confirmed = new Set(response.session.events.map(event => event.id));
-          if (current.session.events.some(event => !confirmed.has(event.id))) throw new Error("We couldn’t confirm every saved movement in this summary. Your recovery copy is still here; please retry.");
-          finish(response.session);
-          break;
-        }
-
         while (ownsLock()) {
           current = recoveryRef.current;
           if (!current) break;
+          // Removals take priority, including a movement whose upload was still
+          // in flight when Undo was pressed. Stable IDs make the tombstone safe
+          // to retry even when the original acknowledgement was lost.
+          const undo = pendingUndos(current)[0];
+          if (undo) {
+            const saved = await api<{ undo: unknown }>(`/api/sessions/${encodeURIComponent(current.session.id)}/events/${encodeURIComponent(undo.event.id)}/undo`, undo);
+            if (!isMovementUndo(saved.undo) || saved.undo.event.id !== undo.event.id || saved.undo.event.sessionId !== undo.event.sessionId) {
+              throw new Error("We couldn’t confirm this movement removal. It is still pending on this device.");
+            }
+            if (!mountedRef.current || !ownsLock()) break;
+            current = recoveryRef.current;
+            if (!current || current.session.id !== undo.event.sessionId) break;
+            if (!persist(acknowledgeUndo(current, saved.undo))) return;
+            continue;
+          }
+          if (current.session.completedAt) break;
           const event = pendingEvents(current)[0];
           if (!event) break;
           const saved = await api<{ event: unknown }>(`/api/sessions/${encodeURIComponent(current.session.id)}/events`, event);
@@ -142,7 +151,15 @@ export function useTracker() {
         }
 
         current = recoveryRef.current;
-        if (current && ownsLock() && current.completionRequestedAt && pendingEvents(current).length === 0) {
+        if (current?.session.completedAt) {
+          if (pendingEvents(current).length) throw new Error("This session was completed elsewhere. Your unsaved movements are still kept on this device; please keep this page open.");
+          assertCompletionUndos(current, response.session);
+          const confirmed = new Set(response.session.events.map(event => event.id));
+          if (current.session.events.some(event => !confirmed.has(event.id))) throw new Error("We couldn’t confirm every saved movement in this summary. Your recovery copy is still here; please retry.");
+          if (mountedRef.current && ownsLock()) finish(response.session);
+          break;
+        }
+        if (current && ownsLock() && current.completionRequestedAt && pendingEvents(current).length === 0 && pendingUndos(current).length === 0) {
           const result = await api<{ session: Session }>(`/api/sessions/${encodeURIComponent(current.session.id)}/complete`, { completedAt: current.completionRequestedAt, ...(isSessionIntensity(current.session.intensity) ? { intensity: current.session.intensity } : {}) });
           if (!isSession(result.session) || result.session.id !== current.session.id || !result.session.completedAt) {
             throw new Error("We couldn’t confirm your summary yet. Your session is still kept on this device.");
@@ -152,6 +169,7 @@ export function useTracker() {
           const confirmed = new Set(result.session.events.map(event => event.id));
           if (current.session.events.some(event => !confirmed.has(event.id))) throw new Error("Your summary hasn’t confirmed every movement yet. Please retry saving.");
           assertCompletionIntensity(current, result.session);
+          assertCompletionUndos(current, result.session);
           if (mountedRef.current && ownsLock()) finish(result.session);
         }
       } while (rerunRef.current && recoveryRef.current && ownsLock());
@@ -285,6 +303,18 @@ export function useTracker() {
     return true;
   }, [ownsLock, persist]);
 
+  const undoLastMovement = useCallback(() => {
+    const current = recoveryRef.current;
+    if (!current || !ownsLock() || storageBlockedRef.current || current.completionRequestedAt || current.session.completedAt) return false;
+    const last = current.session.events.at(-1);
+    if (!last) return false;
+    // Preserve timestamp ordering if another device's clock was slightly ahead.
+    const undoneAt = new Date(Math.max(Date.now(), Date.parse(last.recordedAt))).toISOString();
+    if (!persist(removeLastMovement(current, undoneAt))) return false;
+    void syncRef.current();
+    return true;
+  }, [ownsLock, persist]);
+
   const completeSession = useCallback(async (intensity?: SessionIntensity) => {
     const current = recoveryRef.current;
     if (!current || !ownsLock()) return;
@@ -308,9 +338,11 @@ export function useTracker() {
   return {
     hydrated, configured, session: recovery?.session ?? null,
     pendingCount: recovery ? pendingEvents(recovery).length : 0,
+    pendingUndoCount: recovery ? pendingUndos(recovery).length : 0,
+    lastMovement: recovery?.session.events.at(-1) ?? null,
     hasPending: hasPendingRecovery(recovery), syncing, error,
     completing: !!recovery?.completionRequestedAt,
     storageError, completedSession, readOnly,
-    startSession, recordMovement, completeSession, retrySync, acknowledgeCompleted
+    startSession, recordMovement, undoLastMovement, completeSession, retrySync, acknowledgeCompleted
   };
 }
