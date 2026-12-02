@@ -67,6 +67,12 @@ Use one active device for recording and completing a session. The app coordinate
 
 If saving fails, keep using the same browser and retry the connection. Clearing browser storage before pending records are saved removes that recovery copy. A failed Sheets connection must not be treated as a completed session.
 
+## Remove test records from history
+
+Complete the session and wait for the saved summary, then close the tracker tabs. In Google Sheets, delete that test session's row from **Sessions** and its matching movement rows from **Events**. Keep both tabs and their header rows.
+
+Reopen the app or leave and reopen History to load the updated sheet. An already displayed history or summary does not update live. Clearing only the numeric totals in **Sessions** will not change the app's counts, because those are calculated from **Events**. Active sessions or pending browser records can remain locally or sync later, so finish saving before resetting test data.
+
 ## Project structure
 
 ```text

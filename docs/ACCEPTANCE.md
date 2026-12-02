@@ -29,7 +29,8 @@ The unit, TypeScript, build, and browser checks below passed. Browser scenarios 
 | Recovery tests | Passed | 7 tests: refresh round-trip, pending/remote merge, lost acknowledgement, invalid acknowledgement, completion guard, corrupt recovery, and wrong-session rejection |
 | Backend tests | Passed | 13 tests; includes duplicate retries across independent store instances, lost acknowledgements, validation, and local completion serialization |
 | Origin validation tests | Passed | 33 tests, including the normalized-host regression, HTTPS/ports/IPv6, and rejected cross-site or spoofed origins |
-| Full unit test suite | Passed | `npm test` — 53 tests: 13 backend, 7 recovery, and 33 origin validation |
+| Credential and connection tests | Passed | 26 tests for pasted key formats, safe key validation, and distinct sign-in/network/timeout/access errors; generated test keys and mocked network only |
+| Full unit test suite | Passed | `npm test` — 79 tests: 13 backend, 7 recovery, 33 origin validation, and 26 credential/connection checks |
 | Browser interaction tests | Passed | `npm run test:e2e` — 11 scenarios using test-only HTTP fixtures, including mouse, touch, keyboard, recovery, history, and tab ownership |
 | Production build | Passed | `npm run build` — Next.js 16.4.6 |
 | Responsive overflow checks | Passed | Browser checks at 320, 390, 768, and 1440 px widths |
