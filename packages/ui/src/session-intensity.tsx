@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { IntensityIcon } from "./icons";
-import type { SessionIntensity } from "@movement/tracker/types";
+import { MAX_SESSION_NOTES, type SessionIntensity } from "@movement/tracker/types";
 
 export const INTENSITY_LABELS: Record<SessionIntensity, string> = {
   1: "Gentle", 2: "Moderate", 3: "Strong"
@@ -15,13 +15,16 @@ export function SessionIntensityBadge({ intensity, compact = false }: { intensit
   return <div className="session-intensity"><span>Session intensity</span><strong><IntensityIcon level={intensity} size={28} />{intensity} — {INTENSITY_LABELS[intensity]}</strong></div>;
 }
 
-export function SessionIntensityPrompt({ onSave, onCancel, disabled = false, error }: {
-  onSave: (intensity: SessionIntensity) => void;
+export function SessionIntensityPrompt({ onSave, onCancel, onNotesChange, initialNotes = "", disabled = false, error }: {
+  onSave: (intensity: SessionIntensity, notes: string) => void;
   onCancel: () => void;
+  onNotesChange: (notes: string) => void;
+  initialNotes?: string;
   disabled?: boolean;
   error?: string | null;
 }) {
   const [selected, setSelected] = useState<SessionIntensity | null>(null);
+  const [notes, setNotes] = useState(initialNotes);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -45,7 +48,7 @@ export function SessionIntensityPrompt({ onSave, onCancel, disabled = false, err
     const dialog = event.currentTarget;
     const radios = [...dialog.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)')];
     const entryRadio = radios.find((radio) => radio.checked) ?? radios[0];
-    const controls = [...dialog.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)')].filter((control) => !(control instanceof HTMLInputElement && control.type === "radio") || control === entryRadio);
+    const controls = [...dialog.querySelectorAll<HTMLElement>('input:not(:disabled), textarea:not(:disabled), button:not(:disabled)')].filter((control) => !(control instanceof HTMLInputElement && control.type === "radio") || control === entryRadio);
     const first = controls[0];
     const last = controls[controls.length - 1];
     if (!first || !last) return;
@@ -55,7 +58,7 @@ export function SessionIntensityPrompt({ onSave, onCancel, disabled = false, err
       event.preventDefault(); first.focus();
     }
   }}>
-    <form onSubmit={(event) => { event.preventDefault(); if (selected && !disabled) onSave(selected); }}>
+    <form onSubmit={(event) => { event.preventDefault(); if (selected && !disabled) onSave(selected, notes); }}>
       <h2 ref={headingRef} id="intensity-heading" tabIndex={-1}>How strong did the movements feel?</h2>
       <p id="intensity-description">Choose one for this session.</p>
       <fieldset className="intensity-options">
@@ -70,9 +73,12 @@ export function SessionIntensityPrompt({ onSave, onCancel, disabled = false, err
           </span>
         </label>)}
       </fieldset>
+      <label className="session-notes-label" htmlFor="session-notes">Notes <span>(optional)</span></label>
+      <textarea id="session-notes" className="session-notes-input" rows={3} maxLength={MAX_SESSION_NOTES} placeholder="Anything you’d like to remember?" value={notes} disabled={disabled} onChange={event => { setNotes(event.target.value); onNotesChange(event.target.value); }} aria-describedby="notes-limit" />
+      <p id="notes-limit" className="notes-limit">{notes.length.toLocaleString()} / 2,000 characters</p>
       {error && <p className="intensity-error" role="alert">{error}</p>}
       <button type="submit" className="primary-button" disabled={!selected || disabled}>Save session</button>
-      <button type="button" className="keep-tracking" onClick={onCancel}>Keep tracking</button>
+      <button type="button" className="keep-tracking" onClick={onCancel}>Back to tracking</button>
     </form>
   </dialog>;
 }

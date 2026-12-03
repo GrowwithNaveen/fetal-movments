@@ -61,11 +61,17 @@ installed Chrome when available; other environments need Playwright Chromium.
 ## Current behavior
 
 Both apps share the approved stomach illustration, centered Start session,
-tap-for-kick and hold-for-rotation gestures, persistent Undo last, required
-session intensity, movement sounds, optional haptics, recovery and history.
+five selectable areas (four corners and center), tap-for-kick and hold-for-rotation
+gestures, persistent Undo last, required
+session intensity and optional notes, movement sounds, optional haptics, recovery
+and history. Active movements and Undo are saved to browser storage; no movement
+is uploaded until Complete session is confirmed. Cancel session discards a local
+draft after confirmation. Past sessions have a confirmed, recoverable Delete action.
 
 The personal app preserves its greeting, original browser recovery keys, HTTP
-routes, spreadsheet format and Google Sheets saving behavior. The public demo
+legacy routes and saved history. Completion uploads the full session in one atomic
+Google Sheets batch. Sessions adds notes in column O and deleted_at in column P;
+existing A:N values and formulas are retained. The public demo
 has generic copy, an explicit browser-only notice and separate storage keys.
 It has no login, Supabase connection or shared personal records yet.
 
@@ -74,17 +80,20 @@ See [personal setup and data recovery](apps/personal/README.md),
 [architecture](docs/ARCHITECTURE.md), and
 [verification](docs/ACCEPTANCE.md).
 
-Missing-session recovery preserves the original event IDs, creates a separate
-backup before restoring, and keeps corrections and intensity intact. See the
-[recovery guide](docs/RECOVERY.md) for the in-app flow and local operator tool.
+Completion keeps original event IDs, movement timestamps, regions, intensity,
+notes and corrections. Failed or interrupted uploads stay in a persistent local
+outbox; retrying uses the same IDs. A separate submission backup stays on the
+device after confirmation. See the [recovery guide](docs/RECOVERY.md).
 
-## Before any future GitHub push
+Unfinished sessions depend on this browser’s storage. Refreshing or reopening
+restores them, but clearing browser data or losing the device can remove a draft.
 
-The Vercel project root must change from the repository root to **apps/personal**
-for the existing personal deployment. The public project will use
-**apps/public**. Both need access to shared source outside their app folder.
-See [deployment instructions](docs/DEPLOYMENT.md). No external settings were
-changed and no push was performed for this refactor.
+## Release status
+
+The existing Vercel personal project uses **apps/personal** with access to the
+shared packages. Publish the personal app and shared packages together so all
+saved locations are recognized. Publishing does not reset or seed Google Sheets. See
+[deployment instructions](docs/DEPLOYMENT.md) for a future authorized release.
 
 ## Archive
 

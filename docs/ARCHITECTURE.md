@@ -26,21 +26,34 @@ Neither app imports the other. Shared packages never import an app or a backend.
 Application copy and a stable `TrackerStore` instance are passed into the UI by
 each app’s client wrapper.
 
-`TrackerStore` defines configuration status, list/read/create/restore session,
-add movement, undo movement, and complete session operations. The personal
-adapter retains the original HTTP route paths and payloads and adds an explicit
-recovery route. The restore operation validates the full phone backup and saves
-the parent, events, corrections and intensity in one atomic Sheets batch. See
-RECOVERY.md for conflict checks, backups and the operator workflow.
+`TrackerStore` defines read/list, atomic saveCompletedSession and recoverable
+deleteSession operations. Legacy create/event/undo/complete/restore methods and
+HTTP routes remain for old clients and the operator recovery tool.
 
-Local writes still precede visible changes and save requests. Stable event IDs,
-undo acknowledgements, intensity validation and completion confirmation remain
-in the shared tracker, so adapters cannot silently change that workflow.
+The shared tracker keeps the original localStorage recovery key and tab lock.
+Local writes precede visible updates. Active movement and Undo actions never
+submit network mutations. Completion persists intensity, optional notes and a
+stable completion timestamp, then keeps a separate submission backup before
+uploading. Reopening, reconnecting and the retry timer resubmit only completed
+outbox records; stable IDs make a lost acknowledgement safe.
+
+The personal POST /api/sessions/[id]/submit endpoint reuses restoration conflict
+checks and plans one atomic Sheets batch for the parent, all missing movements,
+undo ledger, completion, intensity and notes. Existing server-only movements are
+retained. Every submitted event and correction must be acknowledged before the
+client clears its recovery record. Notes remain literal text, including '='.
+
+Sessions columns A:N stay intact. O (notes) and P (deleted_at) are added only to
+unused trailing columns. Delete marks P for the selected UUID; original rows
+remain recoverable. List/read and all mutations respect that marker, preventing
+stale recovery copies from resurrecting deleted sessions. No row shifting or
+whole-sheet clearing is used. The demo implements the same boundary in its own
+browser storage, with no API requests or personal data access.
 
 ## Personal compatibility
 
 The greeting, controls, charts, metadata, three Google environment values,
-spreadsheet format, personal recovery key, tab lock and sound preference are
+existing spreadsheet columns, personal recovery key, tab lock and sound preference are
 preserved. Credentials were moved to apps/personal/.env.local, not copied into
 the public app. Root dev/build/start commands continue to target the personal
 app. Root build:all builds both apps.
@@ -64,5 +77,5 @@ Each app has its own Next build and Vercel project. Shared source edits can
 affect both, so both builds and regression suites must pass before a release.
 Two app folders do not prevent automatic deployments from the same Git push;
 configure deployment branches or promotion controls when independent release
-timing is needed. No repository push or external deployment is part of this
-refactor.
+timing is needed. Back up existing Sheet records and compare them after every
+release; deployment must not reset, seed or purge the tracking data.

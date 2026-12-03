@@ -1,4 +1,4 @@
-import { QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type SessionIntensity } from "@movement/tracker/types";
+import { MAX_SESSION_NOTES, QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type SessionIntensity } from "@movement/tracker/types";
 import { TrackerError } from "./errors";
 import { parseRecovery, type Recovery } from "@movement/tracker/recovery";
 
@@ -14,6 +14,13 @@ export function validateRecoveryRestore(value: unknown, sessionId: string): Reco
   for (const event of recovery.session.events) validateEvent(event, sessionId);
   for (const undo of recovery.pendingUndos ?? []) validateUndo(undo, sessionId, validateId(undo.event.id));
   for (const id of recovery.session.undoneEventIds ?? []) validateId(id);
+  return recovery;
+}
+export function validateCompletedUpload(value: unknown, sessionId: string): Recovery {
+  const recovery = validateRecoveryRestore(value, sessionId);
+  if (!recovery.completionRequestedAt || !isSessionIntensity(recovery.session.intensity)) throw new TrackerError("Complete the session and choose its intensity before uploading.", "INVALID_RECORD");
+  if (recovery.session.completedAt && recovery.session.completedAt !== recovery.completionRequestedAt) throw new TrackerError("The session completion times differ.", "INVALID_RECORD");
+  if ((recovery.session.notes?.length ?? 0) > MAX_SESSION_NOTES) throw new TrackerError("Please keep notes to 2,000 characters.", "INVALID_RECORD");
   return recovery;
 }
 export function validateIntensity(value: unknown): SessionIntensity | undefined {

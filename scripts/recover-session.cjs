@@ -71,7 +71,7 @@ function matchingCounts(session, expected) {
   if (!apply) return;
 
   // Back up both the exact phone payload and all current tracking tabs.
-  const valuesPath = "/values:batchGet?ranges=Sessions!A:N&ranges=Events!A:E&ranges=UndoEvents!A:F&valueRenderOption=FORMULA";
+  const valuesPath = "/values:batchGet?ranges=Sessions!A:P&ranges=Events!A:E&ranges=UndoEvents!A:F&valueRenderOption=FORMULA";
   const rawSheet = await transport.request(valuesPath);
   const fullSheet = await transport.request("?includeGridData=true");
   const backupDirectory = path.join(root, "recovery-backups", `${recovery.session.id}-${Date.now()}-${crypto.randomUUID()}`);

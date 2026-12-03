@@ -4,33 +4,37 @@ The phone’s active recovery record is the source of original movement IDs,
 timestamps, quadrants, pending corrections, intensity and completion intent.
 Do not replace it with invented events derived from a screenshot’s totals.
 
-## Missing saved session
+## Completion-only outbox
 
-The personal HTTP adapter preserves error codes. Only an actual 404 with
-SESSION_NOT_FOUND enables **Restore this session**. Generic 404s, connection
-failures and permission errors do not trigger recreation.
+New active sessions, Undo and draft notes stay under the original browser recovery
+key. Reopening the same browser/profile/origin restores the exact draft. Closing
+the tab is safe after a local write; clearing browser data or losing the device
+can lose an unfinished draft because it has not reached Sheets yet.
 
-The app first saves a separate browser backup under the original recovery key
-plus :backup: and a unique suffix. A failed backup write stops restoration. The
-user can also download the original recovery JSON. Backups remain after a
-successful completion; there is no automatic backup deletion.
+Complete session persists the chosen intensity, trimmed notes and original
+completion timestamp before uploading. A separate copy is retained at the key
+plus :submitted: and the session ID. A backup write failure stops submission.
+The POST /api/sessions/[id]/submit endpoint validates the full recovery snapshot,
+reuses original event IDs and writes the parent, events, corrections and completion
+metadata in one atomic batch. Retried requests preserve the same timestamps and
+notes. The recovery key is cleared only after every submitted field is confirmed.
 
-Restoration sends the full validated recovery copy to POST
-/api/sessions/[id]/restore. The existing IDs and start time are retained. The
-server validates conflicts and writes the missing parent, movements and undo
-ledger together in one atomic Sheets batch. Original intensity is preserved.
-The restore endpoint itself never marks a session complete; the client can
-subsequently resume its original pending save request through the normal flow.
+Older recovery records remain readable. Active records wait for explicit
+completion; records already carrying completion intent can retry on reopening.
+Existing saved movements not present on the phone are retained. Conflicting IDs,
+start times, completed details, duplicate rows and missing correction payloads
+stop saving for review rather than overwrite or invent data.
 
-Pre-existing events and corrections are retained. Conflicting IDs or start
-times, missing original payloads for earlier corrections, completed sessions
-with missing records, and duplicate/unlabelled saved rows stop restoration for
-review rather than overwrite, guess or delete data.
+Delete uses a recoverable deleted_at marker. It does not purge original rows.
+All new and legacy mutation routes reject a deleted session ID, even if an old
+phone tries to restore or submit it later. A cancelled, never-uploaded draft is
+simply removed locally after confirmation. An already-submitting session cannot
+be cancelled because the server may have committed it already.
 
-On every remote merge, active events absent from the server are returned to the
-upload queue with their original IDs, even if acknowledged previously. Server
-undo records continue to suppress removed movements. A completed remote session
-with missing local records remains blocked for review.
+The existing /restore endpoint and local operator tool remain available for
+reviewed recovery without forcing session completion. Operator restoration and
+new submission both preserve notes. No automatic deletion of private submission
+backups occurs.
 
 ## Recovering an existing deployed version without a code release
 

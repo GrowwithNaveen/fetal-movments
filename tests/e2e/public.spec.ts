@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 
-const region = (page: Page) => page.getByRole("button", { name: "Upper left: tap for a kick, hold for a rotation", exact: true });
+const region = (page: Page) => page.getByRole("button", { name: "Center: tap for a kick, hold for a rotation", exact: true });
 async function start(page: Page) {
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Start session", exact: true })).toBeEnabled();
@@ -20,10 +20,11 @@ test("demo uses shared tracking, undo, intensity and history without contacting 
   await expect(page.locator(".last-movement")).toHaveText("Last movement: rotation");
   await page.getByRole("button", { name: "Undo last", exact: true }).click();
   await expect(page.locator(".last-movement")).toHaveText("Last movement: kick");
-  await expect(page.locator(".sync-status")).toContainText("Rotation removed · Saved");
+  await expect(page.locator(".sync-status")).toContainText("Rotation removed · Saved on this device");
   await page.reload();
   await expect(page.locator(".last-movement")).toHaveText("Last movement: kick");
-  await page.getByRole("button", { name: "Done for now", exact: true }).click();
+  await page.getByRole("button", { name: "Complete session", exact: true }).click();
+  await page.getByLabel("Notes (optional)").fill("Demo note");
   await page.getByRole("radio", { name: /2.*Moderate/ }).check();
   await page.getByRole("button", { name: "Save session", exact: true }).click();
   await expect(page.getByText("Demo session saved in this browser", { exact: true })).toBeVisible();
@@ -35,6 +36,12 @@ test("demo uses shared tracking, undo, intensity and history without contacting 
   await expect(page.locator(".session-row")).toHaveCount(1);
   await expect(page.locator(".session-row")).toContainText("1 kick");
   await expect(page.locator(".session-row")).toContainText("0 rotations");
+  await page.locator(".session-row").click();
+  await expect(page.locator(".summary-notes")).toContainText("Demo note");
+  await page.getByRole("button", { name: "View movement history" }).click();
+  await page.locator(".delete-session-button").click();
+  await page.getByRole("dialog", { name: "Delete this session?" }).getByRole("button", { name: "Delete session", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Your story starts here" })).toBeVisible();
   expect(apiRequests).toEqual([]);
 });
 

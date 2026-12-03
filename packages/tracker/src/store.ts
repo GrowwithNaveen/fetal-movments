@@ -16,6 +16,8 @@ export interface TrackerStore {
   isConfigured(): Promise<boolean>;
   listSessions(signal?: AbortSignal): Promise<Session[]>;
   getSession(id: string): Promise<Session>;
+  saveCompletedSession(recovery: Recovery): Promise<Session>;
+  deleteSession(id: string): Promise<void>;
   createSession(session: Pick<Session, "id" | "startedAt">): Promise<Session>;
   restoreSession(recovery: Recovery): Promise<Session>;
   addMovement(event: MovementEvent): Promise<MovementEvent>;

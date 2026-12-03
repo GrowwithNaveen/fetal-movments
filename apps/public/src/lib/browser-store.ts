@@ -1,4 +1,4 @@
-import { isMovement, isMovementUndo, isSession, parseRecovery } from "@movement/tracker/recovery";
+import { assertCompletedUpload, isMovement, isMovementUndo, isSession, parseRecovery, type Recovery } from "@movement/tracker/recovery";
 import { isSessionIntensity, type MovementEvent, type MovementUndo, type Session } from "@movement/tracker/types";
 import { TrackerStoreError, type TrackerStore } from "@movement/tracker/store";
 
@@ -6,7 +6,7 @@ export const DEMO_HISTORY_KEY = "movement-tracker:public-demo:history:v1";
 export const DEMO_RECOVERY_KEY = "movement-tracker:public-demo:recovery:v1";
 export const DEMO_LOCK_NAME = "movement-tracker:public-demo:active-session";
 
-interface DemoData { version: 1; sessions: Session[]; undos: MovementUndo[] }
+interface DemoData { version: 1; sessions: Session[]; undos: MovementUndo[]; deletedSessionIds?: string[] }
 type BrowserStorage = Pick<Storage, "getItem" | "setItem">;
 
 /** Browser-only, with no API calls, credentials, or personal app imports.
@@ -18,13 +18,17 @@ export function createBrowserStore(storage: () => BrowserStorage = () => window.
     if (!value) return { version: 1, sessions: [], undos: [] };
     const data = JSON.parse(value) as DemoData;
     if (data.version !== 1 || !Array.isArray(data.sessions) || !data.sessions.every(isSession) ||
-      !Array.isArray(data.undos) || !data.undos.every(isMovementUndo)) {
+      !Array.isArray(data.undos) || !data.undos.every(isMovementUndo) || (data.deletedSessionIds !== undefined && (!Array.isArray(data.deletedSessionIds) || !data.deletedSessionIds.every(id => typeof id === "string")))) {
       throw new Error("We couldn’t read this browser’s demo history. Your existing data has been left untouched.");
     }
     return data;
   }
   function write(data: DemoData) { storage().setItem(DEMO_HISTORY_KEY, JSON.stringify(data)); }
+  function assertNotDeleted(data: DemoData, id: string) {
+    if (data.deletedSessionIds?.includes(id)) throw new TrackerStoreError("This session was deleted. Your local copy has been kept; it will not be uploaded again.", "SESSION_DELETED", 409);
+  }
   function find(data: DemoData, id: string) {
+    assertNotDeleted(data, id);
     const session = data.sessions.find(session => session.id === id);
     if (!session) throw new TrackerStoreError("This demo session could not be found in this browser.", "SESSION_NOT_FOUND", 404);
     return session;
@@ -35,29 +39,12 @@ export function createBrowserStore(storage: () => BrowserStorage = () => window.
   function sameEvent(a: MovementEvent, b: MovementEvent) {
     return a.id === b.id && a.sessionId === b.sessionId && a.type === b.type && a.quadrant === b.quadrant && a.recordedAt === b.recordedAt;
   }
-  return {
-    async isConfigured() { return true; },
-    async listSessions(signal) { signal?.throwIfAborted(); return read().sessions; },
-    async getSession(id) { return find(read(), id); },
-    async createSession(input) {
-      const data = read();
-      const previous = data.sessions.find(session => session.id === input.id);
-      if (previous) {
-        if (previous.startedAt !== input.startedAt) throw new Error("This session ID is already in use.");
-        return previous;
-      }
-      const session = { ...input, completedAt: null, events: [] };
-      if (!isSession(session)) throw new Error("This session could not be read.");
-      data.sessions.push(session);
-      write(data);
-      return session;
-    },
-    async restoreSession(input) {
+  function mergeRecovery(input: Recovery, data: DemoData, finalizing = false): Session {
       const recovery = parseRecovery(JSON.stringify(input));
-      const data = read();
+      assertNotDeleted(data, recovery.session.id);
       let session = data.sessions.find(saved => saved.id === recovery.session.id);
       if (session && Date.parse(session.startedAt) !== Date.parse(recovery.session.startedAt)) throw new Error("The demo session differs from your backup. Both copies need review.");
-      if (session?.intensity != null && recovery.session.intensity != null && session.intensity !== recovery.session.intensity) throw new Error("The demo intensity differs from your backup. Both copies need review.");
+      if (session?.intensity != null && recovery.session.intensity != null && session.intensity !== recovery.session.intensity && (!finalizing || session.completedAt)) throw new Error("The demo intensity differs from your backup. Both copies need review.");
       if (!session) {
         session = { id: recovery.session.id, startedAt: recovery.session.startedAt, completedAt: null, events: [] };
         data.sessions.push(session);
@@ -85,11 +72,57 @@ export function createBrowserStore(storage: () => BrowserStorage = () => window.
       }
       session.events = [...events.values()].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
       if (session.intensity == null && recovery.session.intensity != null) session.intensity = recovery.session.intensity;
+      if (recovery.session.notes !== undefined && !session.completedAt) session.notes = recovery.session.notes;
       if (removed.size) session.undoneEventIds = [...removed];
       data.undos = [...corrections.values()];
       // One browser storage write: a failed restore never saves a partial draft.
+      return session;
+  }
+  return {
+    async isConfigured() { return true; },
+    async listSessions(signal) { signal?.throwIfAborted(); const data = read(); return data.sessions.filter(session => !data.deletedSessionIds?.includes(session.id)); },
+    async getSession(id) { return find(read(), id); },
+    async createSession(input) {
+      const data = read();
+      assertNotDeleted(data, input.id);
+      const previous = data.sessions.find(session => session.id === input.id);
+      if (previous) {
+        if (previous.startedAt !== input.startedAt) throw new Error("This session ID is already in use.");
+        return previous;
+      }
+      const session = { ...input, completedAt: null, events: [] };
+      if (!isSession(session)) throw new Error("This session could not be read.");
+      data.sessions.push(session);
       write(data);
       return session;
+    },
+    async restoreSession(input) {
+      const data = read();
+      const session = mergeRecovery(input, data);
+      write(data);
+      return session;
+    },
+    async saveCompletedSession(input) {
+      const recovery = parseRecovery(JSON.stringify(input));
+      if (!recovery.completionRequestedAt || !isSessionIntensity(recovery.session.intensity)) throw new Error("Complete the session and choose its intensity before uploading.");
+      const data = read();
+      const session = mergeRecovery(recovery, data, true);
+      const latest = Math.max(Date.parse(session.startedAt), ...session.events.map(event => Date.parse(event.recordedAt)), ...(recovery.pendingUndos ?? []).map(undo => Date.parse(undo.undoneAt)));
+      if (Date.parse(recovery.completionRequestedAt) < latest) throw new Error("The completion time is before a recorded movement. Please check your device’s clock.");
+      if (!session.completedAt) {
+        session.completedAt = recovery.completionRequestedAt;
+        session.intensity = recovery.session.intensity;
+        session.notes = recovery.session.notes ?? "";
+      }
+      assertCompletedUpload(recovery, session);
+      write(data);
+      return session;
+    },
+    async deleteSession(id) {
+      const data = read();
+      if (!data.sessions.some(session => session.id === id) || data.deletedSessionIds?.includes(id)) return;
+      data.deletedSessionIds = [...(data.deletedSessionIds ?? []), id];
+      write(data);
     },
     async addMovement(event) {
       if (!isMovement(event)) throw new Error("This movement could not be read.");

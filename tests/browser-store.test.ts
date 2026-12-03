@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createBrowserStore, DEMO_HISTORY_KEY, DEMO_RECOVERY_KEY } from "../apps/public/src/lib/browser-store";
 import type { MovementEvent, MovementUndo } from "../packages/tracker/src/types";
-import { RECOVERY_KEY } from "../packages/tracker/src/recovery";
+import { createRecovery, requestCompletion, RECOVERY_KEY } from "../packages/tracker/src/recovery";
 
 const input = { id: "demo-session", startedAt: "2026-12-03T04:00:00.000Z" };
 const event: MovementEvent = { id: "demo-kick", sessionId: input.id, type: "kick", quadrant: "upper_right", recordedAt: "2026-12-03T04:01:00.000Z" };
@@ -60,4 +60,18 @@ describe("public browser store", () => {
     const blocked = createBrowserStore(() => ({ getItem: () => null, setItem: () => { throw new Error("Storage blocked"); } }));
     await expect(blocked.createSession(input)).rejects.toThrow("Storage blocked");
   });
+  it("saves completed local snapshots with notes once and keeps deleted sessions deleted", async () => {
+    const draft = createRecovery({ ...input, completedAt: null, events: [event] });
+    const queued = requestCompletion(draft, 2, "2026-12-03T04:03:00.000Z", "After lunch");
+    const saved = await store.saveCompletedSession(queued);
+    expect(saved.notes).toBe("After lunch");
+    expect(saved.events).toEqual([event]);
+    expect(await store.saveCompletedSession(queued)).toEqual(saved);
+    expect(await store.listSessions()).toHaveLength(1);
+    await store.deleteSession(input.id);
+    expect(await store.listSessions()).toEqual([]);
+    await expect(store.saveCompletedSession(queued)).rejects.toMatchObject({ code: "SESSION_DELETED" });
+    expect(JSON.parse(data.get(DEMO_HISTORY_KEY)!).sessions[0]).toEqual(saved);
+  });
+
 });

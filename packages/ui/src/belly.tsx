@@ -15,7 +15,7 @@ interface BellyProps {
   feedbackReset?: number;
   summary?: boolean;
 }
-const positions: Quadrant[] = ["upper_right", "upper_left", "lower_right", "lower_left"];
+const positions: Quadrant[] = ["upper_right", "upper_left", "lower_right", "lower_left", "center"];
 
 export function Belly({ interactive = false, counts, onMovement, onFeedback, onInteractionStart, startControl, feedbackReset = 0, summary = false }: BellyProps) {
   const [feedback, setFeedback] = useState<{ quadrant: Quadrant; type: MovementType; key: number } | null>(null);
@@ -82,17 +82,18 @@ export function Belly({ interactive = false, counts, onMovement, onFeedback, onI
           <path d="M206 29C200 22 215 22 228 27C276 43 309 91 326 146C343 198 343 259 336 304C333 326 330 338 316 340C298 343 266 335 242 338C231 339 233 347 245 352C255 357 267 355 275 358C286 362 276 368 262 373C233 383 206 383 181 380C166 379 153 375 144 377C133 379 141 389 153 393C174 399 202 401 224 398C238 396 245 401 231 404C210 408 181 404 157 400C141 397 131 393 127 398C123 405 139 413 151 417C173 425 198 425 220 421C233 419 237 423 222 427C200 433 173 429 154 424C143 421 140 427 152 431C194 446 247 427 280 405C320 378 342 337 351 302" />
         </g>
       </svg>
-      <div className="belly-regions" role="group" aria-label="Belly quadrants, viewed from the front. Your right is on the left of the screen.">
+      <div className="belly-regions" role="group" aria-label="Belly regions, including the center, viewed from the front. Your right is on the left of the screen.">
         {positions.map((quadrant) => {
           const activeFeedback = feedback?.quadrant === quadrant;
           const regionCounts = counts?.quadrants[quadrant];
           const showCounts = !!regionCounts && !startControl;
           const countLabel = regionCounts ? `${regionCounts.kicks} ${regionCounts.kicks === 1 ? "kick" : "kicks"}, ${regionCounts.rotations} ${regionCounts.rotations === 1 ? "rotation" : "rotations"}` : "No movements yet";
           const content = <>
+            {quadrant === "center" && !startControl && <svg className="center-navel" viewBox="0 0 24 18" fill="none" aria-hidden="true"><path d="M4 7C5 15 17 17 20 8C22 2 15 1 15 5C15 8 20 8 20 5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>}
             {showCounts && (regionCounts.kicks > 0 || regionCounts.rotations > 0) ? <span className="quadrant-numbers" aria-hidden="true">
               {regionCounts.kicks > 0 && <span className="quadrant-icon-count kick-ink"><Footprints size={20} strokeWidth={1.7} /><span>{regionCounts.kicks}</span></span>}
               {regionCounts.rotations > 0 && <span className="quadrant-icon-count rotation-ink"><BabyRotation size={20} strokeWidth={1.7} /><span>{regionCounts.rotations}</span></span>}
-            </span> : !startControl && <span className="quadrant-dot" aria-hidden="true" />}
+            </span> : null}
             {activeFeedback && <span key={feedback.key} className={`movement-feedback ${feedback.type}`} aria-hidden="true">{feedback.type === "kick" ? <Footprints size={17} /> : <BabyRotation size={17} />}<span>+1</span></span>}
           </>;
           return interactive ? <button
@@ -131,7 +132,6 @@ export function Belly({ interactive = false, counts, onMovement, onFeedback, onI
             }}
           >{content}</button> : <div className={`quadrant ${quadrant}`} key={quadrant} role={startControl ? undefined : "img"} aria-label={startControl ? undefined : `${QUADRANT_LABELS[quadrant]}: ${countLabel}.`} aria-hidden={startControl ? true : undefined}>{content}</div>;
         })}
-        <svg className="belly-center" viewBox="0 0 24 18" fill="none" aria-hidden="true"><path d="M4 7C5 15 17 17 20 8C22 2 15 1 15 5C15 8 20 8 20 5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
       </div>
       {startControl && <div className="belly-start-overlay">{startControl}</div>}
     </div>

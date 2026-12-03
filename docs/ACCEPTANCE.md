@@ -1,3 +1,39 @@
+# Current release verification — 3 December 2026
+
+- TypeScript passes for both apps, shared packages and tests.
+- 143 unit/backend tests pass across six files.
+- 29 browser scenarios pass against the two production builds (27 personal,
+  2 public).
+- Both production builds pass. Personal retains legacy routes and adds atomic
+  session submission and recoverable history deletion; public has no API routes.
+- The release browser suite covers local-only recording, completion uploads,
+  notes, Undo, cancel, offline recovery, exact retries, deletion confirmation,
+  original-record compatibility, all five movement locations, browser-local
+  times, session duration and expanded touch areas.
+- Personal browser tests intercept every API request with isolated fixtures.
+  Public tests use isolated browser storage and verify zero backend calls.
+  Test scenarios never insert, delete, reset or seed live Google Sheets records.
+- Mobile/desktop captures verify the cleaner belly illustration, visible
+  counters, five accessible regions and outer-edge mouse/touch input.
+
+## Data preservation during publication
+
+Keep a private read-only snapshot of all Sheet values/formulas and the complete
+Sheet grid before publishing. Verify every existing row afterward, including
+notes, intensity, timestamps and deleted_at markers. Allow new legitimate user
+records without deleting or overwriting them. Credentials, patient records and
+verification evidence belong only in ignored private backups, never Git.
+
+Deletion is recoverable: original rows remain in Sheets, and all read/mutation
+paths respect deleted_at. A fresh deployment does not restore previously deleted
+sessions. Local unfinished sessions remain under the original recovery key and
+single-tab lock; completion retry keeps the original snapshot and timestamp.
+
+The historical sections below describe earlier checkpoints, not additional
+release requirements.
+
+---
+
 # Workspace refactor verification — 3 December 2026
 
 ## Automated checks
@@ -92,3 +128,16 @@ tool does not mark sessions complete.
 
 No code was pushed or deployed. The future prevention UI is local; the restored
 data is compatible with the already deployed personal app.
+
+## Center selection — local update
+
+A fifth center target shares the existing pointer/keyboard, feedback, local
+recovery, Undo and completion behavior. Backend parsing and totals accept center.
+The four original regions retain their identifiers, and only those four feed
+the existing per-corner Sheet columns. Center still contributes to overall totals
+and is preserved in original event rows, so intensity, notes and deleted_at never
+shift. A dedicated persistence test compares all unrelated original rows.
+143 unit/backend tests and 27 production-build browser scenarios pass. Both app
+builds and type checks pass. Center flow tests use intercepted API fixtures,
+with no center writes to the live Sheet. Release readers and writers together:
+older hosted code must be updated before center events reach its shared Sheet.

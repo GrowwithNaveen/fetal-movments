@@ -1,9 +1,10 @@
-import { QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type Session, type SessionIntensity } from "@movement/tracker/types";
+import { CORNER_QUADRANTS, MAX_SESSION_NOTES, QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type Session, type SessionIntensity } from "@movement/tracker/types";
 import { TrackerError } from "./errors";
 import { parseRecovery, type Recovery } from "@movement/tracker/recovery";
 
 export const LEGACY_SESSION_HEADERS = ["session_id", "started_at", "completed_at", "total_kicks", "total_rotations", "upper_left_kicks", "upper_right_kicks", "lower_left_kicks", "lower_right_kicks", "upper_left_rotations", "upper_right_rotations", "lower_left_rotations", "lower_right_rotations"];
-export const SESSION_HEADERS = [...LEGACY_SESSION_HEADERS, "intensity"];
+export const INTENSITY_SESSION_HEADERS = [...LEGACY_SESSION_HEADERS, "intensity"];
+export const SESSION_HEADERS = [...INTENSITY_SESSION_HEADERS, "notes", "deleted_at"];
 export const LEGACY_EVENT_HEADERS = ["event_id", "session_id", "event_type", "quadrant", "recorded_at"];
 export const EVENT_HEADERS = LEGACY_EVENT_HEADERS;
 export const UNDO_HEADERS = [...LEGACY_EVENT_HEADERS, "undone_at"];
@@ -59,7 +60,7 @@ export class SheetsStore {
     const missing = TAB_NAMES.filter((title) => !titles.has(title));
     if (missing.length) {
       try {
-        await this.batch(missing.map((title) => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: title === "Sessions" ? 14 : title === "Events" ? 5 : 6, frozenRowCount: 1 } } } })));
+        await this.batch(missing.map((title) => ({ addSheet: { properties: { title, gridProperties: { rowCount: 1000, columnCount: title === "Sessions" ? SESSION_HEADERS.length : title === "Events" ? 5 : 6, frozenRowCount: 1 } } } })));
       } catch (error) {
         // Another server may have created the tabs at the same time. Re-read
         // before deciding whether initialization actually failed.
@@ -81,7 +82,11 @@ export class SheetsStore {
     for (const [index, title] of TAB_NAMES.entries()) {
       const rows = response.valueRanges?.[index]?.values ?? [];
       const expected = title === "Sessions" ? SESSION_HEADERS : title === "Events" ? EVENT_HEADERS : UNDO_HEADERS;
-      const legacy = title === "Sessions" ? LEGACY_SESSION_HEADERS : expected;
+      const legacy = title === "Sessions"
+        ? [SESSION_HEADERS.slice(0, 15), INTENSITY_SESSION_HEADERS, LEGACY_SESSION_HEADERS].find(headers =>
+          headers.every((header, column) => rows[0]?.[column] === header) &&
+          rows[0]?.slice(headers.length).every(value => value === "")) ?? expected
+        : expected;
       const columnCount = metadata.sheets?.find((sheet) => sheet.properties.title === title)?.properties.gridProperties?.columnCount;
       if (columnCount !== undefined && columnCount < expected.length) {
         requests.push({ appendDimension: { sheetId: ids[title], dimension: "COLUMNS", length: expected.length - columnCount } });
@@ -109,7 +114,7 @@ export class SheetsStore {
 
   private async read() {
     await this.schema();
-    const result = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:N&ranges=Events!A:E&ranges=UndoEvents!A:F&valueRenderOption=UNFORMATTED_VALUE");
+    const result = await this.transport.request<ValuesResponse>("/values:batchGet?ranges=Sessions!A:P&ranges=Events!A:E&ranges=UndoEvents!A:F&valueRenderOption=UNFORMATTED_VALUE");
     const sessionRows = result.valueRanges?.[0]?.values?.slice(1) ?? [];
     const events = new Map<string, MovementEvent>();
     const undos = new Map<string, MovementUndo>();
@@ -139,7 +144,7 @@ export class SheetsStore {
     // A ledger write may have succeeded while the original Events write was
     // still pending. The original event remains canonical for all UUID retries.
     for (const undo of undos.values()) if (!events.has(undo.event.id)) events.set(undo.event.id, undo.event);
-    const sessions = new Map<string, { session: Session; rowIndex: number }>();
+    const sessions = new Map<string, { session: Session; rowIndex: number; deletedAt?: string }>();
     sessionRows.forEach((row, index) => {
       if (!row[0]) return;
       const id = String(row[0]);
@@ -150,7 +155,9 @@ export class SheetsStore {
       if (row[13] !== undefined && row[13] !== "" && !isSessionIntensity(row[13])) {
         throw new TrackerError("A session intensity in your Google Sheet could not be read. Please use a number from 1 to 3 in the intensity column.", "SHEET_DATA_INVALID", 503);
       }
-      sessions.set(id, { rowIndex: index + 1, session: { id, startedAt: row[1], completedAt: row[2] ? String(row[2]) : null, ...(isSessionIntensity(row[13]) ? { intensity: row[13] } : {}), events: [] } });
+      if (row[14] !== undefined && (typeof row[14] !== "string" || row[14].length > MAX_SESSION_NOTES)) throw new TrackerError("A session note could not be read. Please check the Notes column.", "SHEET_DATA_INVALID", 503);
+      if (row[15] && (typeof row[15] !== "string" || !Number.isFinite(Date.parse(row[15])))) throw new TrackerError("A deleted session marker could not be read.", "SHEET_DATA_INVALID", 503);
+      sessions.set(id, { rowIndex: index + 1, ...(row[15] ? { deletedAt: String(row[15]) } : {}), session: { id, startedAt: row[1], completedAt: row[2] ? String(row[2]) : null, ...(isSessionIntensity(row[13]) ? { intensity: row[13] } : {}), ...(row[14] ? { notes: String(row[14]) } : {}), events: [] } });
     });
     for (const event of events.values()) {
       const session = sessions.get(event.sessionId)?.session;
@@ -179,30 +186,36 @@ export class SheetsStore {
     // There is no read-before-append-only idempotency assumption or process lock.
     await this.batch([
       { appendCells: { sheetId: ids[title], rows: [{ values: cells(values, formulas) }], fields: "userEnteredValue" } },
-      { deleteDuplicates: { range: { sheetId: ids[title], startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? 14 : title === "Events" ? 5 : 6 }, comparisonColumns: [{ sheetId: ids[title], dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
+      { deleteDuplicates: { range: { sheetId: ids[title], startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? SESSION_HEADERS.length : title === "Events" ? 5 : 6 }, comparisonColumns: [{ sheetId: ids[title], dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
     ]);
   }
 
   async listSessions(): Promise<Session[]> {
     const { sessions } = await this.read();
-    return Array.from(sessions.values(), (entry) => entry.session).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+    return Array.from(sessions.values()).filter(entry => !entry.deletedAt).map(entry => entry.session).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   }
 
   async getSession(id: string): Promise<Session> {
     const entry = (await this.read()).sessions.get(id);
     if (!entry) throw new TrackerError("This session could not be found. Please retry.", "SESSION_NOT_FOUND", 404);
+    this.assertNotDeleted(entry);
     return entry.session;
   }
 
-  private restorePlan(input: Recovery, current: Awaited<ReturnType<SheetsStore["read"]>>, ids: Record<TabName, number>) {
+  private assertNotDeleted(entry: { deletedAt?: string } | undefined) {
+    if (entry?.deletedAt) throw new TrackerError("This session was deleted. Your local copy has been kept; it will not be uploaded again.", "SESSION_DELETED", 409);
+  }
+
+  private restorePlan(input: Recovery, current: Awaited<ReturnType<SheetsStore["read"]>>, ids: Record<TabName, number>, finalizing = false) {
     // Validate and clone first; never mutate the caller's only recovery copy.
     const recovery = parseRecovery(JSON.stringify(input));
     const local = recovery.session;
     if (!current.restoreSafe) throw new TrackerError("Duplicate or unlabelled saved rows need review before restoration. No recovery records have been written.", "RECOVERY_CONFLICT", 409);
+    this.assertNotDeleted(current.sessions.get(local.id));
     const existing = current.sessions.get(local.id)?.session;
     const conflict = () => new TrackerError("The saved records differ from this recovery copy. Both copies have been kept for review.", "RECOVERY_CONFLICT", 409);
     if (existing && Date.parse(existing.startedAt) !== Date.parse(local.startedAt)) throw conflict();
-    if (existing?.intensity != null && local.intensity != null && existing.intensity !== local.intensity) throw conflict();
+    if (existing?.intensity != null && local.intensity != null && existing.intensity !== local.intensity && (!finalizing || existing.completedAt)) throw conflict();
     const requestedUndos = new Map((recovery.pendingUndos ?? []).map(undo => [undo.event.id, undo]));
     const incoming = new Map<string, MovementEvent>();
     for (const event of [...local.events, ...[...requestedUndos.values()].map(undo => undo.event)]) {
@@ -233,6 +246,7 @@ export class SheetsStore {
       id: local.id, startedAt: existing?.startedAt ?? local.startedAt,
       completedAt: existing?.completedAt ?? null,
       ...(existing?.intensity != null || local.intensity != null ? { intensity: existing?.intensity ?? local.intensity } : {}),
+      ...(existing?.notes !== undefined || local.notes !== undefined ? { notes: local.notes ?? existing?.notes } : {}),
       events: [...events.values()].sort((a, b) => a.recordedAt.localeCompare(b.recordedAt)),
       ...(removed.size ? { undoneEventIds: [...removed] } : {})
     };
@@ -244,9 +258,12 @@ export class SheetsStore {
     }
     const requests: SheetRequest[] = [];
     const pendingRows: Record<TabName, CellValue[][]> = { Sessions: [], Events: [], UndoEvents: [] };
-    if (!existing) pendingRows.Sessions.push([local.id, local.startedAt, "", ...this.summaryFormulas(local.id), local.intensity ?? ""]);
+    if (!existing) pendingRows.Sessions.push([local.id, local.startedAt, "", ...this.summaryFormulas(local.id), local.intensity ?? "", local.notes ?? ""]);
     else if (existing.intensity == null && local.intensity != null) {
       requests.push({ updateCells: { start: { sheetId: ids.Sessions, rowIndex: current.sessions.get(local.id)!.rowIndex, columnIndex: 13 }, rows: [{ values: cells([local.intensity]) }], fields: "userEnteredValue" } });
+    }
+    if (existing && existing.notes === undefined && local.notes) {
+      requests.push({ updateCells: { start: { sheetId: ids.Sessions, rowIndex: current.sessions.get(local.id)!.rowIndex, columnIndex: 14 }, rows: [{ values: cells([local.notes]) }], fields: "userEnteredValue" } });
     }
     for (const event of local.events) if (!removed.has(event.id) && !current.events.has(event.id)) {
       pendingRows.Events.push([event.id, local.id, event.type, event.quadrant, event.recordedAt]);
@@ -263,8 +280,8 @@ export class SheetsStore {
     for (const title of TAB_NAMES) if (pendingRows[title].length) {
       const sheetId = ids[title];
       requests.push(
-        { appendCells: { sheetId, rows: pendingRows[title].map(row => ({ values: cells(row, title === "Sessions") })), fields: "userEnteredValue" } },
-        { deleteDuplicates: { range: { sheetId, startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? 14 : title === "Events" ? 5 : 6 }, comparisonColumns: [{ sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
+        { appendCells: { sheetId, rows: pendingRows[title].map(row => ({ values: row.flatMap((value, index) => cells([value], title === "Sessions" && index >= 3 && index <= 12)) })), fields: "userEnteredValue" } },
+        { deleteDuplicates: { range: { sheetId, startRowIndex: 1, startColumnIndex: 0, endColumnIndex: title === "Sessions" ? SESSION_HEADERS.length : title === "Events" ? 5 : 6 }, comparisonColumns: [{ sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: 1 }] } }
       );
     }
     return { session: result, requests };
@@ -292,9 +309,62 @@ export class SheetsStore {
     });
   }
 
+  /** Complete the exact local snapshot in one atomic Sheets batch. */
+  async saveCompletedSession(input: Recovery): Promise<Session> {
+    const recovery = parseRecovery(JSON.stringify(input));
+    const completedAt = recovery.completionRequestedAt;
+    if (!completedAt || !isSessionIntensity(recovery.session.intensity)) throw new TrackerError("Choose an intensity and complete this session before uploading.", "INVALID_RECORD");
+    const intensity = recovery.session.intensity;
+    return this.withSessionLock(recovery.session.id, async () => {
+      const current = await this.read();
+      const ids = await this.schema();
+      const plan = this.restorePlan(recovery, current, ids, true);
+      const latest = Math.max(Date.parse(plan.session.startedAt), ...plan.session.events.map(event => Date.parse(event.recordedAt)), ...(recovery.pendingUndos ?? []).map(undo => Date.parse(undo.undoneAt)));
+      if (Date.parse(completedAt) < latest) throw new TrackerError("The completion time is before a recorded movement. Please check your device’s clock.", "INVALID_RECORD");
+      const entry = current.sessions.get(recovery.session.id);
+      const notes = recovery.session.notes ?? "";
+      if (entry?.session.completedAt) {
+        if (entry.session.completedAt !== completedAt || entry.session.intensity !== recovery.session.intensity || (entry.session.notes ?? "") !== notes) throw new TrackerError("This session was already completed with different details. Both copies have been kept for review.", "RECOVERY_CONFLICT", 409);
+        return entry.session;
+      }
+      if (entry) {
+        plan.requests.push({ updateCells: { start: { sheetId: ids.Sessions, rowIndex: entry.rowIndex, columnIndex: 2 }, rows: [{ values: [...cells([completedAt]), ...cells(this.summaryFormulas(recovery.session.id), true), ...cells([intensity, notes])] }], fields: "userEnteredValue" } });
+      } else {
+        // Set completion metadata on the parent being appended by the restore plan.
+        // Notes always remain literal text, including text beginning with '='.
+        const append = plan.requests.map(request => request.appendCells as { sheetId: number; rows: { values: ReturnType<typeof cells> }[] } | undefined).find(append => append?.sheetId === ids.Sessions)!;
+        append.rows[0].values = [...cells([recovery.session.id, recovery.session.startedAt, completedAt]), ...cells(this.summaryFormulas(recovery.session.id), true), ...cells([intensity, notes])];
+      }
+      await this.batch(plan.requests);
+      const saved = await this.getSession(recovery.session.id);
+      // A lost response can retry the same IDs; conflicting retries cannot
+      // silently clear the phone's outbox or replace completed metadata.
+      if (saved.completedAt !== completedAt || saved.intensity !== recovery.session.intensity || (saved.notes ?? "") !== notes ||
+        plan.session.events.some(event => !saved.events.some(existing => sameEvent(event, existing))) ||
+        (plan.session.undoneEventIds ?? []).some(id => !saved.undoneEventIds?.includes(id))) throw new TrackerError("The full session has not been confirmed. Your local copy is still here; please retry.", "SAVE_UNCONFIRMED", 503);
+      return saved;
+    });
+  }
+
+  /** Recoverable deletion: keep original rows and block any delayed upload. */
+  async deleteSession(id: string): Promise<void> {
+    return this.withSessionLock(id, async () => {
+      const current = await this.read();
+      const entry = current.sessions.get(id);
+      if (!entry || entry.deletedAt) return;
+      if (!current.restoreSafe) throw new TrackerError("Duplicate saved rows need review before this session can be deleted. Nothing has changed.", "RECOVERY_CONFLICT", 409);
+      const ids = await this.schema();
+      await this.batch([{ updateCells: { start: { sheetId: ids.Sessions, rowIndex: entry.rowIndex, columnIndex: 15 }, rows: [{ values: cells([new Date().toISOString()]) }], fields: "userEnteredValue" } }]);
+      const after = (await this.read()).sessions.get(id);
+      if (after && !after.deletedAt) throw new TrackerError("Deletion has not been confirmed. Please retry.", "SAVE_UNCONFIRMED", 503);
+    });
+  }
+
   private summaryFormulas(id: string): string[] {
     const total = (type: string, quadrant?: string) => `=COUNTIFS(Events!B2:B,"${id}",Events!C2:C,"${type}"${quadrant ? `,Events!D2:D,"${quadrant}"` : ""})`;
-    return [total("kick"), total("rotation"), ...QUADRANTS.map((quadrant) => total("kick", quadrant)), ...QUADRANTS.map((quadrant) => total("rotation", quadrant))];
+    // Keep the ten existing summary columns in their original positions.
+    // Totals already include every region; center detail stays in Events.
+    return [total("kick"), total("rotation"), ...CORNER_QUADRANTS.map((quadrant) => total("kick", quadrant)), ...CORNER_QUADRANTS.map((quadrant) => total("rotation", quadrant))];
   }
 
   async createSession(id: string, startedAt: string): Promise<Session> {
@@ -302,7 +372,9 @@ export class SheetsStore {
   }
 
   private async createSessionUnlocked(id: string, startedAt: string): Promise<Session> {
-    const existing = (await this.read()).sessions.get(id)?.session;
+    const entry = (await this.read()).sessions.get(id);
+    this.assertNotDeleted(entry);
+    const existing = entry?.session;
     if (existing) {
       if (existing.startedAt !== startedAt) throw new TrackerError("This session identifier is already in use. Please retry.", "ID_CONFLICT", 409);
       return existing;
@@ -319,6 +391,7 @@ export class SheetsStore {
 
   private async recordEventUnlocked(event: MovementEvent): Promise<MovementEvent> {
     const initial = await this.read();
+    this.assertNotDeleted(initial.sessions.get(event.sessionId));
     const existing = initial.events.get(event.id);
     if (existing) {
       if (!sameEvent(existing, event)) throw new TrackerError("This movement identifier is already in use. Please retry.", "ID_CONFLICT", 409);
@@ -345,6 +418,7 @@ export class SheetsStore {
   private async undoEventUnlocked(undo: MovementUndo): Promise<MovementUndo> {
     const { event } = undo;
     let current = await this.read();
+    this.assertNotDeleted(current.sessions.get(event.sessionId));
     const existing = current.events.get(event.id);
     if (existing && !sameEvent(existing, event)) throw new TrackerError("This movement identifier is already in use. Please retry.", "ID_CONFLICT", 409);
     const confirmed = current.undos.get(event.id);
@@ -399,6 +473,7 @@ export class SheetsStore {
     for (const undo of unfinishedUndos) await this.undoEventUnlocked(undo);
     if (unfinishedUndos.length) current = await this.read();
     const entry = current.sessions.get(id);
+    this.assertNotDeleted(entry);
     if (!entry) throw new TrackerError("This session could not be found. Please retry.", "SESSION_NOT_FOUND", 404);
     if (entry.session.completedAt) return entry.session;
     const latestEvent = Math.max(Date.parse(entry.session.startedAt), ...entry.session.events.map((event) => Date.parse(event.recordedAt)));

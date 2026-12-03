@@ -1,12 +1,12 @@
 "use client";
 
-import { isMissingSession, type TrackerOptions } from "./store";
+import { type TrackerOptions } from "./store";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isSessionIntensity, type MovementType, type Quadrant, type Session, type SessionIntensity } from "./types";
+import { MAX_SESSION_NOTES, isSessionIntensity, type MovementType, type Quadrant, type Session, type SessionIntensity } from "./types";
 import {
-  RECOVERY_KEY, acknowledgeEvent, addMovement, createRecovery, hasPendingRecovery,
-  isMovement, isMovementUndo, isSession, mergeRemoteSession, parseRecovery, pendingEvents, pendingUndos,
-  acknowledgeUndo, undoLastMovement as removeLastMovement, requestCompletion, assertCompletionIntensity, assertCompletionUndos, type Recovery
+  RECOVERY_KEY, addMovement, createRecovery, hasPendingRecovery, isSession,
+  parseRecovery, pendingEvents, pendingUndos,
+  undoLastMovement as removeLastMovement, requestCompletion, assertCompletedUpload, type Recovery
 } from "./recovery";
 
 const PERSONAL_LOCK_NAME = "baby-movement-tracker:active-session";
@@ -22,13 +22,9 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
   const [storageError, setStorageError] = useState<string | null>(null);
   const [completedSession, setCompletedSession] = useState<Session | null>(null);
   const [readOnly, setReadOnly] = useState(true);
-  const [missingSession, setMissingSession] = useState(false);
-  const [restoring, setRestoring] = useState(false);
-  const restoringRef = useRef(false);
   const recoveryRef = useRef<Recovery | null>(null);
   const ownerRef = useRef(false);
   const runningRef = useRef(false);
-  const rerunRef = useRef(false);
   const mountedRef = useRef(false);
   const storageBlockedRef = useRef(false);
   const leaseOwnerRef = useRef<string | null>(null);
@@ -75,8 +71,8 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
   }, [persist]);
 
   const sync = useCallback(async () => {
-    if (!ownsLock() || storageBlockedRef.current || restoringRef.current) return;
-    if (runningRef.current) { rerunRef.current = true; return; }
+    if (!ownsLock() || storageBlockedRef.current) return;
+    if (runningRef.current) return;
     runningRef.current = true;
     setSyncing(true);
     try {
@@ -93,92 +89,30 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
           .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
         if (!recoveryRef.current && active && !persist(createRecovery(active, true))) return;
       }
-      do {
-        rerunRef.current = false;
-        let current = recoveryRef.current;
-        if (!current || !ownsLock()) break;
-
-        let response: { session: Session };
-        try {
-          response = current.sessionSaved
-            ? { session: await store.getSession(current.session.id) }
-            : { session: await store.createSession({ id: current.session.id, startedAt: current.session.startedAt }) };
-        } catch (cause) {
-          if (current.sessionSaved && isMissingSession(cause) && mountedRef.current) setMissingSession(true);
-          throw cause;
-        }
-        if (!isSession(response.session)) throw new Error("We couldn’t read the saved session. Your recovery copy is still here.");
-        if (response.session.id !== current.session.id) throw new Error("The server returned a different session. Your recovery copy has been kept.");
-        if (!mountedRef.current || !ownsLock()) break;
-        current = recoveryRef.current;
-        if (!current || current.session.id !== response.session.id) break;
-        if (response.session.completedAt) assertCompletionIntensity(current, response.session);
-        current = mergeRemoteSession(current, response.session);
-        if (!persist(current)) break;
-        setMissingSession(false);
-
-        while (ownsLock()) {
-          current = recoveryRef.current;
-          if (!current) break;
-          // Removals take priority, including a movement whose upload was still
-          // in flight when Undo was pressed. Stable IDs make the tombstone safe
-          // to retry even when the original acknowledgement was lost.
-          const undo = pendingUndos(current)[0];
-          if (undo) {
-            const saved = { undo: await store.undoMovement(undo) };
-            if (!isMovementUndo(saved.undo) || saved.undo.event.id !== undo.event.id || saved.undo.event.sessionId !== undo.event.sessionId) {
-              throw new Error("We couldn’t confirm this movement removal. It is still pending on this device.");
-            }
-            if (!mountedRef.current || !ownsLock()) break;
-            current = recoveryRef.current;
-            if (!current || current.session.id !== undo.event.sessionId) break;
-            if (!persist(acknowledgeUndo(current, saved.undo))) return;
-            continue;
-          }
-          if (current.session.completedAt) break;
-          const event = pendingEvents(current)[0];
-          if (!event) break;
-          const saved = { event: await store.addMovement(event) };
-          if (!isMovement(saved.event) || saved.event.id !== event.id || saved.event.sessionId !== event.sessionId ||
-            saved.event.type !== event.type || saved.event.quadrant !== event.quadrant || saved.event.recordedAt !== event.recordedAt) {
-            throw new Error("We couldn’t confirm this movement. It is still pending on this device.");
-          }
-          if (!mountedRef.current || !ownsLock()) break;
-          current = recoveryRef.current;
-          if (!current || current.session.id !== event.sessionId) break;
-          if (!persist(acknowledgeEvent(current, event.id))) return;
-        }
-
-        current = recoveryRef.current;
-        if (current?.session.completedAt) {
-          if (pendingEvents(current).length) throw new Error("This session was completed elsewhere. Your unsaved movements are still kept on this device; please keep this page open.");
-          assertCompletionUndos(current, response.session);
-          const confirmed = new Set(response.session.events.map(event => event.id));
-          if (current.session.events.some(event => !confirmed.has(event.id))) throw new Error("We couldn’t confirm every saved movement in this summary. Your recovery copy is still here; please retry.");
-          if (mountedRef.current && ownsLock()) finish(response.session);
-          break;
-        }
-        if (current && ownsLock() && current.completionRequestedAt && pendingEvents(current).length === 0 && pendingUndos(current).length === 0) {
-          const result = { session: await store.completeSession(current.session.id, { completedAt: current.completionRequestedAt, ...(isSessionIntensity(current.session.intensity) ? { intensity: current.session.intensity } : {}) }) };
-          if (!isSession(result.session) || result.session.id !== current.session.id || !result.session.completedAt) {
-            throw new Error("We couldn’t confirm your summary yet. Your session is still kept on this device.");
-          }
-          // A successful response must acknowledge every movement we sent before
-          // the recovery record can be removed.
-          const confirmed = new Set(result.session.events.map(event => event.id));
-          if (current.session.events.some(event => !confirmed.has(event.id))) throw new Error("Your summary hasn’t confirmed every movement yet. Please retry saving.");
-          assertCompletionIntensity(current, result.session);
-          assertCompletionUndos(current, result.session);
-          if (mountedRef.current && ownsLock()) finish(result.session);
-        }
-      } while (rerunRef.current && recoveryRef.current && ownsLock());
+      const current = recoveryRef.current;
+      // Active movements and Undo stay local. Only a durable completion intent
+      // can submit this snapshot, including records recovered from older clients.
+      if (!current?.completionRequestedAt || !ownsLock()) return;
+      if (!isSessionIntensity(current.session.intensity)) {
+        setError("Choose an intensity from 1 to 3 to finish uploading this older session.");
+        return;
+      }
+      const backupKey = `${recoveryKey}:submitted:${current.session.id}`;
+      try {
+        if (!localStorage.getItem(backupKey)) localStorage.setItem(backupKey, JSON.stringify(current));
+      } catch {
+        throw new Error("We couldn’t keep the submission backup. Your session is still on this device; allow browser storage and retry.");
+      }
+      const saved = await store.saveCompletedSession(current);
+      assertCompletedUpload(current, saved);
+      if (mountedRef.current && ownsLock() && recoveryRef.current?.session.id === current.session.id) finish(saved);
     } catch (cause) {
       if (mountedRef.current) setError(cause instanceof Error ? cause.message : "We couldn’t save just now. Your pending movements are kept on this device.");
     } finally {
       runningRef.current = false;
       if (mountedRef.current) setSyncing(false);
     }
-  }, [finish, ownsLock, persist, store]);
+  }, [finish, ownsLock, persist, recoveryKey, store]);
   syncRef.current = sync;
 
   useEffect(() => {
@@ -204,7 +138,10 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
         if (cancelled) return;
         setConfigured(status.configured);
         if (!status.configured || !ownerRef.current || storageBlockedRef.current) return;
-        if (recoveryRef.current) { await syncRef.current(); return; }
+        if (recoveryRef.current) {
+          if (recoveryRef.current.completionRequestedAt) await syncRef.current();
+          return;
+        }
         const response = { sessions: await store.listSessions() };
         if (cancelled || !ownsLock() || recoveryRef.current) return;
         if (!Array.isArray(response.sessions) || !response.sessions.every(isSession)) throw new Error("We couldn’t read your sessions. Please retry the connection.");
@@ -259,9 +196,9 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
       } else void acquire();
     }, 2_500);
     const retryTimer = window.setInterval(() => {
-      if (hasPendingRecovery(recoveryRef.current) && navigator.onLine) void syncRef.current();
+      if (recoveryRef.current?.completionRequestedAt && navigator.onLine) void syncRef.current();
     }, 12_000);
-    const retryOnline = () => { if (hasPendingRecovery(recoveryRef.current)) void syncRef.current(); };
+    const retryOnline = () => { if (recoveryRef.current?.completionRequestedAt) void syncRef.current(); };
     const onStorage = (event: StorageEvent) => { if (event.key === recoveryKey && !ownerRef.current) loadLocal(); };
     window.addEventListener("online", retryOnline);
     window.addEventListener("storage", onStorage);
@@ -289,7 +226,6 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
     if (persist(createRecovery(session))) {
       setCompletedSession(null);
       setError(null);
-      void syncRef.current();
     }
   }, [hydrated, ownsLock, persist]);
 
@@ -298,7 +234,6 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
     if (!current || !ownsLock() || current.completionRequestedAt || current.session.completedAt) return false;
     const next = addMovement(current, { id: crypto.randomUUID(), sessionId: current.session.id, type, quadrant, recordedAt: new Date().toISOString() });
     if (!persist(next)) return false;
-    void syncRef.current();
     return true;
   }, [ownsLock, persist]);
 
@@ -310,22 +245,44 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
     // Preserve timestamp ordering if another device's clock was slightly ahead.
     const undoneAt = new Date(Math.max(Date.now(), Date.parse(last.recordedAt))).toISOString();
     if (!persist(removeLastMovement(current, undoneAt))) return false;
-    void syncRef.current();
     return true;
   }, [ownsLock, persist]);
 
-  const completeSession = useCallback(async (intensity?: SessionIntensity) => {
+  const completeSession = useCallback(async (intensity?: SessionIntensity, notes?: string) => {
     const current = recoveryRef.current;
     if (!current || !ownsLock()) return;
-    if (!current.completionRequestedAt) {
+    if (!current.completionRequestedAt || !isSessionIntensity(current.session.intensity)) {
       if (!isSessionIntensity(intensity)) {
         setError("Choose an intensity from 1 to 3 before saving your session.");
         return;
       }
-      if (!persist(requestCompletion(current, intensity, new Date().toISOString()))) return;
+      if (!persist(requestCompletion({ ...current, completionRequestedAt: null }, intensity, current.completionRequestedAt ?? new Date().toISOString(), notes))) return;
     }
     await syncRef.current();
   }, [ownsLock, persist]);
+
+  const updateNotes = useCallback((notes: string) => {
+    const current = recoveryRef.current;
+    if (!current || current.completionRequestedAt || notes.length > MAX_SESSION_NOTES) return;
+    persist({ ...current, session: { ...current.session, notes } });
+  }, [persist]);
+
+  const cancelSession = useCallback(async () => {
+    const current = recoveryRef.current;
+    if (!current || !ownsLock() || current.completionRequestedAt || runningRef.current) return false;
+    setSyncing(true);
+    try {
+      // Only older, already-uploaded active sessions need a remote cancellation.
+      // New sessions have never touched Sheets and can simply be discarded locally.
+      if (current.sessionSaved) await store.deleteSession(current.session.id);
+      if (!persist(null)) return false;
+      setError(null);
+      return true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "We couldn’t cancel this session. Your local copy is still here.");
+      return false;
+    } finally { setSyncing(false); }
+  }, [ownsLock, persist, store]);
 
   const retrySync = useCallback(async () => {
     if (storageBlockedRef.current) return;
@@ -333,37 +290,6 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
     await syncRef.current();
   }, [persist]);
   const acknowledgeCompleted = useCallback(() => setCompletedSession(null), []);
-
-  const restoreMissingSession = useCallback(async () => {
-    const current = recoveryRef.current;
-    if (!current || !missingSession || !ownsLock() || runningRef.current || restoringRef.current || storageBlockedRef.current) return;
-    // Keep a separate immutable copy BEFORE making any restoration request.
-    try {
-      localStorage.setItem(`${recoveryKey}:backup:${current.session.id}:${crypto.randomUUID()}`, JSON.stringify(current));
-    } catch {
-      setError("We couldn’t keep a separate backup, so no restoration was attempted. Download your recovery copy first and allow browser storage.");
-      return;
-    }
-    restoringRef.current = true;
-    setRestoring(true);
-    try {
-      const remote = await store.restoreSession(current);
-      if (!isSession(remote)) throw new Error("The restored session could not be confirmed. Your backup is still here; please retry.");
-      if (!mountedRef.current || !ownsLock()) return;
-      const latest = recoveryRef.current;
-      if (!latest || latest.session.id !== current.session.id) return;
-      if (!persist(mergeRemoteSession(latest, remote))) return;
-      setMissingSession(false);
-      setError(null);
-      restoringRef.current = false;
-      await syncRef.current();
-    } catch (cause) {
-      if (mountedRef.current) setError(cause instanceof Error ? cause.message : "Your recovery copy is safe. Restoration could not be confirmed yet.");
-    } finally {
-      restoringRef.current = false;
-      if (mountedRef.current) setRestoring(false);
-    }
-  }, [missingSession, ownsLock, persist, recoveryKey, store]);
 
   const getRecoveryCopy = useCallback(() => {
     try { return localStorage.getItem(recoveryKey) ?? (recoveryRef.current ? JSON.stringify(recoveryRef.current) : null); }
@@ -377,8 +303,9 @@ export function useTracker({ store, recoveryKey = RECOVERY_KEY, lockName = PERSO
     lastMovement: recovery?.session.events.at(-1) ?? null,
     hasPending: hasPendingRecovery(recovery), syncing, error,
     completing: !!recovery?.completionRequestedAt,
-    storageError, completedSession, readOnly, missingSession, restoring,
-    startSession, recordMovement, undoLastMovement, completeSession, retrySync, acknowledgeCompleted,
-    restoreMissingSession, getRecoveryCopy
+    needsIntensity: !!recovery?.completionRequestedAt && !isSessionIntensity(recovery?.session.intensity),
+    storageError, completedSession, readOnly,
+    startSession, recordMovement, undoLastMovement, completeSession, cancelSession, updateNotes, retrySync, acknowledgeCompleted,
+    getRecoveryCopy
   };
 }

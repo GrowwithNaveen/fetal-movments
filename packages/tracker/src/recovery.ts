@@ -1,4 +1,4 @@
-import { QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type Session, type SessionIntensity } from "./types";
+import { MAX_SESSION_NOTES, QUADRANTS, isSessionIntensity, type MovementEvent, type MovementUndo, type Session, type SessionIntensity } from "./types";
 
 export const RECOVERY_KEY = "baby-movement-tracker:recovery:v1";
 export interface Recovery {
@@ -37,6 +37,7 @@ export function isSession(value: unknown): value is Session {
   return isId(session.id) && isDate(session.startedAt) &&
     (removed === undefined || (Array.isArray(removed) && removed.every(isId) && new Set(removed).size === removed.length)) &&
     (session.intensity == null || isSessionIntensity(session.intensity)) &&
+    (session.notes === undefined || (typeof session.notes === "string" && session.notes.length <= MAX_SESSION_NOTES)) &&
     (session.completedAt === null || isDate(session.completedAt)) && Array.isArray(session.events) &&
     session.events.every(event => isMovement(event) && event.sessionId === session.id && !removed?.includes(event.id));
 }
@@ -144,11 +145,26 @@ export function mergeRemoteSession(recovery: Recovery, remote: Session): Recover
   };
 }
 
-export function requestCompletion(recovery: Recovery, intensity: SessionIntensity, completedAt: string): Recovery {
+export function requestCompletion(recovery: Recovery, intensity: SessionIntensity, completedAt: string, notes = recovery.session.notes ?? ""): Recovery {
   if (!isSessionIntensity(intensity)) throw new Error("Choose an intensity from 1 to 3 before saving your session.");
   if (!isDate(completedAt)) throw new Error("The completion time could not be read.");
+  if (typeof notes !== "string" || notes.length > MAX_SESSION_NOTES) throw new Error("Please keep notes to 2,000 characters.");
   if (recovery.completionRequestedAt || recovery.session.completedAt) return recovery;
-  return { ...recovery, session: { ...recovery.session, intensity }, completionRequestedAt: completedAt };
+  return { ...recovery, session: { ...recovery.session, intensity, notes: notes.trim() }, completionRequestedAt: completedAt };
+}
+
+/** A successful batch response must confirm the exact local submission before it is cleared. */
+export function assertCompletedUpload(recovery: Recovery, confirmed: Session): void {
+  if (!isSession(confirmed) || confirmed.id !== recovery.session.id || confirmed.startedAt !== recovery.session.startedAt ||
+    confirmed.completedAt !== recovery.completionRequestedAt || (confirmed.notes ?? "") !== (recovery.session.notes ?? "")) {
+    throw new Error("We couldn’t confirm the complete session. Your local copy is still here; please retry.");
+  }
+  assertCompletionIntensity(recovery, confirmed);
+  const removed = new Set(confirmed.undoneEventIds ?? []);
+  if (recovery.session.events.some(event => !confirmed.events.some(saved => sameMovement(event, saved))) ||
+    (recovery.session.undoneEventIds ?? []).some(id => !removed.has(id))) {
+    throw new Error("We couldn’t confirm every movement and correction. Your local copy is still here; please retry.");
+  }
 }
 
 export function assertCompletionIntensity(recovery: Recovery, confirmed: Session): void {

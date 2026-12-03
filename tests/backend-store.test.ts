@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SheetsStore, SESSION_HEADERS, LEGACY_SESSION_HEADERS, EVENT_HEADERS, LEGACY_EVENT_HEADERS, UNDO_HEADERS, type CellValue, type SheetTransport } from "../apps/personal/src/lib/server/sheets-store";
+import { SheetsStore, SESSION_HEADERS, INTENSITY_SESSION_HEADERS, LEGACY_SESSION_HEADERS, EVENT_HEADERS, LEGACY_EVENT_HEADERS, UNDO_HEADERS, type CellValue, type SheetTransport } from "../apps/personal/src/lib/server/sheets-store";
 import { countMovements, QUADRANTS, type MovementEvent } from "../packages/tracker/src/types";
 import { validateEvent, validateId, validateTimestamp, validateIntensity, validateUndo } from "../apps/personal/src/lib/server/validation";
 import { createRecovery, requestCompletion, undoLastMovement, type Recovery } from "../packages/tracker/src/recovery";
@@ -174,6 +174,123 @@ describe("atomic recovery of missing sessions", () => {
   });
 });
 
+describe("completion-only uploads and recoverable deletion", () => {
+  it("saves center movements without shifting legacy totals, intensity, notes or deletion columns", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    const otherId = "d9a4d1ad-832d-4faa-b5ef-30d9f11f978b";
+    await store.createSession(otherId, startedAt);
+    await store.recordEvent({ ...event, id: "e9a4d1ad-832d-4faa-b5ef-30d9f11f978b", sessionId: otherId });
+    await store.completeSession(otherId, "2026-01-01T10:02:00.000Z", 1);
+    const originalRows = structuredClone(sheets.tabs);
+    const movements: MovementEvent[] = [
+      { ...event, quadrant: "center" },
+      { ...event, id: "c9a4d1ad-832d-4faa-b5ef-30d9f11f978b", quadrant: "center", type: "rotation" }
+    ];
+    const queued = requestCompletion(createRecovery({ id, startedAt, completedAt: null, events: movements }), 2, "2026-01-01T10:03:00.000Z", "Center movements");
+    const saved = await store.saveCompletedSession(queued);
+    expect(countMovements(saved.events)).toMatchObject({ kicks: 1, rotations: 1, quadrants: { center: { kicks: 1, rotations: 1 } } });
+    expect(saved.events).toEqual(movements);
+    expect(await new SheetsStore(sheets).getSession(id)).toEqual(saved);
+    const row = sheets.tabs.get("Sessions")!.rows.find(row => row[0] === id)!;
+    expect(row[13]).toBe(2);
+    expect(row[14]).toBe("Center movements");
+    expect(row[15]).toBeUndefined();
+    expect(row.slice(3, 13)).toHaveLength(10);
+    expect(row[8]).toContain('"lower_right"');
+    expect(row[9]).toContain('"rotation"');
+    expect(row[12]).toContain('"lower_right"');
+    expect(sheets.tabs.get("Sessions")!.rows[0]).toEqual(SESSION_HEADERS);
+    for (const [name, tab] of originalRows) expect(sheets.tabs.get(name)!.rows.slice(0, tab.rows.length)).toEqual(tab.rows);
+    expect(validateEvent(movements[0], id)).toEqual(movements[0]);
+  });
+
+  it("uploads the complete movements, corrections, notes and metadata in one batch without changing history", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    const otherId = "d9a4d1ad-832d-4faa-b5ef-30d9f11f978b";
+    await store.createSession(otherId, startedAt);
+    await store.recordEvent({ ...event, id: "e9a4d1ad-832d-4faa-b5ef-30d9f11f978b", sessionId: otherId });
+    await store.completeSession(otherId, "2026-01-01T10:02:00.000Z", 1);
+    const otherRows = [...sheets.tabs].map(([name, tab]) => [name, structuredClone(tab.rows)] as const);
+    const recovery = recoveryWith41KicksAnd5Rotations();
+    recovery.session.notes = '=IMPORTXML("example", "keep as text")';
+    const original = JSON.stringify(recovery);
+    const before = sheets.batches.length;
+    const saved = await store.saveCompletedSession(recovery);
+    expect(sheets.batches).toHaveLength(before + 1);
+    expect(countMovements(saved.events)).toMatchObject({ kicks: 41, rotations: 5 });
+    expect(saved).toMatchObject({ intensity: 2, completedAt: recovery.completionRequestedAt, notes: recovery.session.notes });
+    expect(saved.events).toEqual(recovery.session.events);
+    expect(JSON.stringify(recovery)).toBe(original);
+    for (const [name, rows] of otherRows) expect(sheets.tabs.get(name)!.rows.slice(0, rows.length)).toEqual(rows);
+    const append = sheets.batches.at(-1)!.find(request => (request.appendCells as { sheetId: number } | undefined)?.sheetId === 1) as { appendCells: { rows: { values: { userEnteredValue: Record<string, unknown> }[] }[] } };
+    expect(append.appendCells.rows[0].values[14].userEnteredValue).toEqual({ stringValue: recovery.session.notes });
+  });
+
+  it("retries lost completion acknowledgements across instances without duplicate rows", async () => {
+    const sheets = new MemorySheets();
+    const recovery = recoveryWith41KicksAnd5Rotations();
+    sheets.loseNextAppendResponse = true;
+    await expect(new SheetsStore(sheets).saveCompletedSession(recovery)).rejects.toThrow("Connection lost");
+    const before = structuredClone(sheets.tabs);
+    const saved = await new SheetsStore(sheets).saveCompletedSession(recovery);
+    expect(saved.completedAt).toBe(recovery.completionRequestedAt);
+    expect(sheets.tabs).toEqual(before);
+    await expect(new SheetsStore(sheets).saveCompletedSession({ ...recovery, session: { ...recovery.session, notes: "changed" } })).rejects.toMatchObject({ code: "RECOVERY_CONFLICT" });
+    expect(sheets.tabs).toEqual(before);
+  });
+
+  it("upgrades the deployed 14-column sheet with trailing headers only", async () => {
+    const sheets = new MemorySheets();
+    const row = [id, startedAt, "2026-01-01T10:02:00.000Z", ...Array(10).fill("=original formula"), 2];
+    sheets.tabs.set("Sessions", { id: 1, columnCount: 14, rows: [INTENSITY_SESSION_HEADERS.slice(), row] });
+    const saved = await new SheetsStore(sheets).listSessions();
+    expect(saved).toHaveLength(1);
+    expect(saved[0].notes).toBeUndefined();
+    expect(sheets.tabs.get("Sessions")!.rows).toEqual([SESSION_HEADERS, row]);
+    expect(sheets.tabs.get("Sessions")!.columnCount).toBe(16);
+  });
+
+  it("resumes a legacy partial upload and preserves server-only movements", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    await store.createSession(id, startedAt);
+    await store.recordEvent(event);
+    const remoteOnly = { ...event, id: "c9a4d1ad-832d-4faa-b5ef-30d9f11f978b", type: "rotation" as const };
+    await store.recordEvent(remoteOnly);
+    sheets.tabs.get("Sessions")!.rows[1][13] = 1;
+    const recovery = requestCompletion(createRecovery({ id, startedAt, completedAt: null, events: [event] }, true), 2, "2026-01-01T10:05:00.000Z", "after dinner");
+    const saved = await store.saveCompletedSession(recovery);
+    expect(saved.events).toEqual([event, remoteOnly]);
+    expect(saved.notes).toBe("after dinner");
+  });
+
+  it("deletes only the selected session from history and rejects delayed resurrection", async () => {
+    const sheets = new MemorySheets();
+    const store = new SheetsStore(sheets);
+    const recovery = recoveryWith41KicksAnd5Rotations();
+    await store.saveCompletedSession(recovery);
+    const otherId = "d9a4d1ad-832d-4faa-b5ef-30d9f11f978b";
+    await store.createSession(otherId, startedAt);
+    await store.recordEvent({ ...event, id: "e9a4d1ad-832d-4faa-b5ef-30d9f11f978b", sessionId: otherId });
+    const other = await store.getSession(otherId);
+    const before = structuredClone(sheets.tabs);
+    await store.deleteSession(id);
+    expect((await store.listSessions()).map(session => session.id)).toEqual([otherId]);
+    expect(await store.getSession(otherId)).toEqual(other);
+    expect(sheets.tabs.get("Events")).toEqual(before.get("Events"));
+    expect(sheets.tabs.get("UndoEvents")).toEqual(before.get("UndoEvents"));
+    expect(sheets.tabs.get("Sessions")!.rows[1].slice(0, 15)).toEqual(before.get("Sessions")!.rows[1]);
+    const after = structuredClone(sheets.tabs);
+    await store.deleteSession(id);
+    await expect(store.saveCompletedSession(recovery)).rejects.toMatchObject({ code: "SESSION_DELETED" });
+    await expect(store.restoreSession(recovery)).rejects.toMatchObject({ code: "SESSION_DELETED" });
+    await expect(store.createSession(id, startedAt)).rejects.toMatchObject({ code: "SESSION_DELETED" });
+    expect(sheets.tabs).toEqual(after);
+  });
+});
+
 describe("Google Sheets persistence", () => {
   it("initializes missing tabs with exact columns and keeps other tabs", async () => {
     const sheets = new MemorySheets();
@@ -198,7 +315,7 @@ describe("Google Sheets persistence", () => {
     sheets.tabs.set("Sessions", { id: 1, columnCount: 13, rows: [LEGACY_SESSION_HEADERS.slice(), legacyRow] });
     const eventsBefore = structuredClone(sheets.tabs.get("Events")!.rows);
     const sessions = await new SheetsStore(sheets).listSessions();
-    expect(sheets.tabs.get("Sessions")?.columnCount).toBe(14);
+    expect(sheets.tabs.get("Sessions")?.columnCount).toBe(16);
     expect(sheets.tabs.get("Sessions")?.rows).toEqual([SESSION_HEADERS, legacyRow]);
     expect(sheets.tabs.get("Events")!.rows).toEqual(eventsBefore);
     expect(sessions[0].intensity).toBeUndefined();
@@ -283,18 +400,18 @@ describe("Google Sheets persistence", () => {
     await store.createSession(id, startedAt);
     const movements = QUADRANTS.flatMap((quadrant, index) => (["kick", "rotation"] as const).map((type, offset) => ({ ...event, id: `b9a4d1ad-832d-4faa-b5ef-${String(index * 2 + offset + 1).padStart(12, "0")}`, quadrant, type })));
     for (const movement of movements) await store.recordEvent(movement);
-    expect(countMovements((await store.getSession(id)).events)).toMatchObject({ kicks: 4, rotations: 4 });
+    expect(countMovements((await store.getSession(id)).events)).toMatchObject({ kicks: 5, rotations: 5 });
     for (const movement of movements) await store.undoEvent({ event: movement, undoneAt: "2026-01-01T10:02:00.000Z" });
     const session = await store.getSession(id);
     expect(session.events).toEqual([]);
     expect(session.undoneEventIds).toEqual(movements.map(movement => movement.id));
     expect(countMovements(session.events)).toMatchObject({ kicks: 0, rotations: 0 });
-    expect(sheets.tabs.get("Events")!.rows).toHaveLength(9);
+    expect(sheets.tabs.get("Events")!.rows).toHaveLength(11);
     expect(sheets.tabs.get("Events")!.rows.slice(1).every(row => row.length === 5 && row[1] === "")).toBe(true);
-    expect(sheets.tabs.get("UndoEvents")!.rows).toHaveLength(9);
+    expect(sheets.tabs.get("UndoEvents")!.rows).toHaveLength(11);
     expect(sheets.tabs.get("UndoEvents")!.rows.slice(1).every(row => row[1] === id && row[5] === "2026-01-01T10:02:00.000Z")).toBe(true);
     expect(sheets.tabs.get("Sessions")!.rows[1].slice(3, 13).every(formula => typeof formula === "string" && formula.includes(`Events!B2:B,"${id}"`) && !formula.includes("Events!F"))).toBe(true);
-    // The previous deployed app's parser and COUNTIFS still read exactly A:E.
+    // Event column positions and existing COUNTIFS ranges remain unchanged.
     expect(sheets.tabs.get("Events")!.rows[0]).toEqual(LEGACY_EVENT_HEADERS);
     expect(sheets.tabs.get("Events")!.rows.slice(1).filter(row => row[1] === id)).toHaveLength(0);
   });

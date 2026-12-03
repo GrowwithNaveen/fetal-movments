@@ -22,6 +22,8 @@ export const personalStore: TrackerStore = {
   async isConfigured() { return (await api<{ configured: boolean }>("/api/status")).configured; },
   async listSessions(signal) { return (await api<{ sessions: Session[] }>("/api/sessions", undefined, signal)).sessions; },
   async getSession(id) { return (await api<{ session: Session }>(sessionPath(id))).session; },
+  async saveCompletedSession(recovery) { return (await api<{ session: Session }>(`${sessionPath(recovery.session.id)}/submit`, recovery)).session; },
+  async deleteSession(id) { await api(`${sessionPath(id)}/delete`, {}); },
   async createSession(session) { return (await api<{ session: Session }>("/api/sessions", session)).session; },
   async restoreSession(recovery) { return (await api<{ session: Session }>(`${sessionPath(recovery.session.id)}/restore`, recovery)).session; },
   async addMovement(event) { return (await api<{ event: MovementEvent }>(`${sessionPath(event.sessionId)}/events`, event)).event; },

@@ -82,6 +82,16 @@ describe("the temporary recovery outbox", () => {
     expect(() => addMovement(completing, first)).toThrow("being completed");
   });
 
+  it("preserves notes and the original completion time, rejects overlong notes, and trims only on submit", () => {
+    const draft = createRecovery({ ...session, notes: "  after dinner  " });
+    expect(parseRecovery(JSON.stringify(draft)).session.notes).toBe("  after dinner  ");
+    const submitted = requestCompletion(draft, 2, "2026-12-02T08:03:00.000Z");
+    expect(submitted.session.notes).toBe("after dinner");
+    expect(requestCompletion(submitted, 1, "2026-12-02T08:04:00.000Z", "changed")).toBe(submitted);
+    expect(() => requestCompletion(draft, 2, "2026-12-02T08:03:00.000Z", "x".repeat(2001))).toThrow();
+    expect(() => parseRecovery(JSON.stringify(createRecovery({ ...session, notes: 12 as never })))).toThrow();
+  });
+
   it("rejects corrupt recovery records rather than replacing them", () => {
     expect(() => parseRecovery('{"version":1,"session":null}')).toThrow();
     const invalid = { ...createRecovery(session), session: { ...session, events: [{ ...first, quadrant: "middle" }] } };

@@ -9,7 +9,7 @@ export function PersonalTracker() {
     summaryIntro: "Here’s your tracking summary, Sowmya.",
     savedMessage: "Session saved to Google Sheets",
     setupTitle: "Google Sheets isn’t connected yet.",
-    setupActive: " Your movements stay on this browser, waiting to sync. Connect your sheet to save and finish this session.",
-    setupReady: " You can try the tracker. Movements will wait in this browser until your sheet is connected."
+    setupActive: " Your movements stay on this device. You can complete the session now; it will upload when the sheet reconnects.",
+    setupReady: " You can try the tracker. Movements stay on this device and upload only after you complete a session."
   }} />;
 }
