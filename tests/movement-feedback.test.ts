@@ -90,19 +90,53 @@ describe("optional movement sound and vibration", () => {
     expect(createAudioContext).not.toHaveBeenCalled();
   });
 
-  it("drops chimes while resume is pending instead of replaying stale movements later", async () => {
-    const { feedback, audio } = audioFixture("suspended");
+  it("plays a quick kick once audio finishes resuming, without repeating its vibration", async () => {
+    const { feedback, audio, vibrate } = audioFixture("suspended");
     let resume!: () => void;
     audio.resume.mockImplementation(() => new Promise<void>((resolve) => { resume = resolve; }));
     feedback.prepareFeedback();
-    feedback.playFeedback("rotation");
+    feedback.playFeedback("kick");
     expect(audio.createOscillator).not.toHaveBeenCalled();
     audio.state = "running";
     resume();
     await Promise.resolve();
-    expect(audio.createOscillator).not.toHaveBeenCalled();
-    feedback.playFeedback("kick");
     expect(audio.createOscillator).toHaveBeenCalledOnce();
+    expect(vibrate).toHaveBeenCalledOnce();
+  });
+
+  it("retries resume on the accepted movement and plays only the latest waiting chime", async () => {
+    const { feedback, audio, oscillators, vibrate } = audioFixture("suspended");
+    const resumes: Array<() => void> = [];
+    audio.resume.mockImplementation(() => new Promise<void>(resolve => { resumes.push(resolve); }));
+    feedback.prepareFeedback();
+    feedback.playFeedback("kick");
+    feedback.playFeedback("rotation");
+    // A touch release can unlock audio even when its earlier pointerdown could not.
+    expect(audio.resume).toHaveBeenCalledTimes(3);
+    audio.state = "running";
+    resumes.forEach(resolve => resolve());
+    await Promise.resolve();
+    expect(oscillators).toHaveLength(2);
+    expect(oscillators[0].frequency.setValueAtTime).toHaveBeenCalledWith(659.25, 5);
+    expect(vibrate).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["mute", "dispose", "stale"])("does not replay a waiting chime after %s", async reason => {
+    vi.useFakeTimers();
+    try {
+      const { feedback, audio } = audioFixture("suspended");
+      const resumes: Array<() => void> = [];
+      audio.resume.mockImplementation(() => new Promise<void>(resolve => { resumes.push(resolve); }));
+      feedback.prepareFeedback();
+      feedback.playFeedback("kick");
+      if (reason === "mute") { feedback.setSoundEnabled(false); feedback.setSoundEnabled(true); }
+      if (reason === "dispose") feedback.dispose();
+      if (reason === "stale") vi.advanceTimersByTime(501);
+      audio.state = "running";
+      resumes.forEach(resolve => resolve());
+      await Promise.resolve();
+      expect(audio.createOscillator).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 
   it("safely handles unsupported hardware, blocked audio, and preference failures", () => {

@@ -38,6 +38,7 @@ export function createMovementFeedback(environment: FeedbackEnvironment) {
   let context: AudioContext | null = null;
   let disposed = false;
   let soundEnabled = true;
+  let playbackVersion = 0;
   const voices = new Set<Voice>();
   try { soundEnabled = environment.readPreference?.() ?? true; } catch { /* Use the default. */ }
 
@@ -93,23 +94,37 @@ export function createMovementFeedback(environment: FeedbackEnvironment) {
   // The caller invokes this only after a movement was accepted by the tracker.
   function playFeedback(type: MovementType) {
     if (disposed) return;
+    const version = ++playbackVersion;
     try { environment.vibrate?.(type === "kick" ? 12 : [10, 35, 10]); } catch { /* Optional hardware. */ }
-    if (!soundEnabled || !context || context.state !== "running") return;
-    try {
-      // Do not accumulate sounds when movements are entered quickly.
-      stopVoices();
-      if (type === "kick") note(523.25, 0, 0.16);
-      else {
-        note(659.25, 0, 0.17);
-        note(783.99, 0.11, 0.18);
+    if (!soundEnabled || !context) return;
+    const preparedContext = context;
+    const requestedAt = Date.now();
+    function play() {
+      if (disposed || !soundEnabled || version !== playbackVersion || context !== preparedContext ||
+          context.state !== "running" || Date.now() - requestedAt > 500) return;
+      try {
+        // Do not accumulate sounds when movements are entered quickly.
+        stopVoices();
+        if (type === "kick") note(523.25, 0, 0.16);
+        else {
+          note(659.25, 0, 0.17);
+          note(783.99, 0.11, 0.18);
+        }
+      } catch {
+        stopVoices();
       }
-    } catch {
-      stopVoices();
     }
+    if (context.state === "running") play();
+    else try {
+      // A quick pointerup can beat the resume started by pointerdown. Retry from
+      // this accepted gesture and allow only its latest, still-recent chime.
+      void context.resume().then(play).catch(() => {});
+    } catch { /* Blocked audio must not prevent tracking. */ }
   }
 
   function setSoundEnabled(enabled: boolean) {
     if (disposed) return;
+    playbackVersion++;
     soundEnabled = enabled;
     if (!enabled) stopVoices();
     try { environment.savePreference?.(enabled); } catch { /* Keep it for this visit. */ }
@@ -118,6 +133,7 @@ export function createMovementFeedback(environment: FeedbackEnvironment) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    playbackVersion++;
     stopVoices();
     try {
       if (context && context.state !== "closed") void context.close().catch(() => {});

@@ -3,18 +3,24 @@ import type { MovementEvent, Session } from "../../packages/tracker/src/types";
 import { createRecovery, requestCompletion, undoLastMovement, type Recovery } from "../../packages/tracker/src/recovery";
 
 interface FeedbackProbe { contexts: number; notes: number[]; vibrations: number[][] }
-declare global { interface Window { __movementFeedbackProbe: FeedbackProbe } }
+declare global { interface Window { __movementFeedbackProbe: FeedbackProbe; __suspendMovementAudio: () => void } }
 
-async function feedbackFixture(context: BrowserContext) {
-  await context.addInitScript(() => {
+async function feedbackFixture(context: BrowserContext, resumeDelayMs = 0) {
+  await context.addInitScript(({ resumeDelayMs }) => {
     const probe: FeedbackProbe = { contexts: 0, notes: [], vibrations: [] };
     window.__movementFeedbackProbe = probe;
     class TestAudioContext {
       state = "running";
       currentTime = 0;
       destination = {};
-      constructor() { probe.contexts++; }
-      resume() { this.state = "running"; return Promise.resolve(); }
+      constructor() {
+        probe.contexts++;
+        window.__suspendMovementAudio = () => { this.state = "suspended"; };
+      }
+      resume() {
+        if (!resumeDelayMs) { this.state = "running"; return Promise.resolve(); }
+        return new Promise<void>(resolve => setTimeout(() => { this.state = "running"; resolve(); }, resumeDelayMs));
+      }
       close() { this.state = "closed"; return Promise.resolve(); }
       createOscillator() {
         let frequency = 0;
@@ -37,7 +43,7 @@ async function feedbackFixture(context: BrowserContext) {
       probe.vibrations.push(Array.isArray(pattern) ? [...pattern] : [pattern]);
       return true;
     } });
-  });
+  }, { resumeDelayMs });
 }
 
 // Every API request is intercepted. These scenarios never touch the live Sheet.
@@ -476,6 +482,27 @@ test("accepted kicks and rotations have distinct feedback, and sound preference 
   await quadrant(page).click();
   await counts(page, 4, 1);
   expect(await page.evaluate(() => window.__movementFeedbackProbe.notes)).toHaveLength(1);
+});
+
+test.describe("mobile sound after audio suspension", () => {
+  test.use({ hasTouch: true });
+
+  test("a quick touch kick sounds once after resume, and a held rotation still sounds", async ({ page, context }) => {
+    const sheet = await sheetFixture(context);
+    await feedbackFixture(context, 150);
+    await start(page);
+    await page.evaluate(() => window.__suspendMovementAudio());
+    await quadrant(page).tap();
+    await counts(page, 1, 0);
+    await expect.poll(() => page.evaluate(() => window.__movementFeedbackProbe.notes)).toEqual([523.25]);
+    expect(await page.evaluate(() => window.__movementFeedbackProbe.vibrations)).toEqual([[12]]);
+    await page.evaluate(() => window.__suspendMovementAudio());
+    await hold(page, quadrant(page, "Lower right"));
+    await counts(page, 1, 1);
+    await expect.poll(() => page.evaluate(() => window.__movementFeedbackProbe.notes)).toEqual([523.25, 659.25, 783.99]);
+    expect(await page.evaluate(() => window.__movementFeedbackProbe.vibrations)).toEqual([[12], [10, 35, 10]]);
+    expect(sheet.writes).toEqual([]);
+  });
 });
 
 test("a second tab cannot record, then takes ownership after the first tab closes", async ({ page, context }) => {
