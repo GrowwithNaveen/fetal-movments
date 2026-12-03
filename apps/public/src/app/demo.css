@@ -1,0 +1,6 @@
+.demo-notice {
+  margin: 0 0 1.25rem;
+  color: var(--muted, #716154);
+  font-size: .875rem;
+  line-height: 1.5;
+}

@@ -14,3 +14,7 @@ test-results/
 *.pem
 *.p12
 *.pfx
+
+# Local history, old planning documents and one-off review artifacts.
+/archive/
+/recovery-backups/

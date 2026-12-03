@@ -1,5 +1,6 @@
 import { test, expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
-import type { MovementEvent, MovementUndo, Session } from "../../src/lib/types";
+import type { MovementEvent, MovementUndo, Session } from "../../packages/tracker/src/types";
+import { createRecovery, requestCompletion, undoLastMovement, type Recovery } from "../../packages/tracker/src/recovery";
 
 interface FeedbackProbe { contexts: number; notes: number[]; vibrations: number[][] }
 declare global { interface Window { __movementFeedbackProbe: FeedbackProbe } }
@@ -57,7 +58,11 @@ async function sheetFixture(context: BrowserContext) {
     undos: new Map<string, MovementUndo>(),
     eventRequests: 0,
     undoRequests: [] as MovementUndo[],
-    completionRequests: [] as Array<{ completedAt: string; intensity?: number }>
+    completionRequests: [] as Array<{ completedAt: string; intensity?: number }>,
+    restoreRequests: [] as Recovery[],
+    failRestores: false,
+    loseNextRestoreAcknowledgement: false,
+    sessionReadFailure: null as { status: number; code: string } | null
   };
   await context.route("**/api/**", async route => {
     const request = route.request();
@@ -74,10 +79,27 @@ async function sheetFixture(context: BrowserContext) {
       if (!state.sessions.has(body.id)) state.sessions.set(body.id, { ...body, completedAt: null, events: [] });
       return json({ session: state.sessions.get(body.id) });
     }
+    const restoreMatch = path.match(/^\/api\/sessions\/([^/]+)\/restore$/);
+    if (restoreMatch) {
+      const recovery = request.postDataJSON() as Recovery;
+      state.restoreRequests.push(structuredClone(recovery));
+      if (state.failRestores) return json({ error: "Restoration is temporarily unavailable. Your backup is kept.", code: "UNAVAILABLE" }, 503);
+      const session = structuredClone(recovery.session);
+      session.completedAt = null;
+      delete session.intensity;
+      for (const undo of recovery.pendingUndos ?? []) state.undos.set(undo.event.id, structuredClone(undo));
+      for (const event of session.events) state.canonicalEvents.set(event.id, structuredClone(event));
+      state.sessions.set(session.id, session);
+      if (state.loseNextRestoreAcknowledgement) {
+        state.loseNextRestoreAcknowledgement = false;
+        return json({ error: "Restoration confirmation was interrupted. Your backup is kept.", code: "UNAVAILABLE" }, 503);
+      }
+      return json({ session });
+    }
     const undoMatch = path.match(/^\/api\/sessions\/([^/]+)\/events\/([^/]+)\/undo$/);
     if (undoMatch) {
       const session = state.sessions.get(undoMatch[1]);
-      if (!session) return json({ error: "Session not found.", code: "NOT_FOUND" }, 404);
+      if (!session) return json({ error: "This session could not be found. Please retry.", code: "SESSION_NOT_FOUND" }, 404);
       const undo = request.postDataJSON() as MovementUndo;
       state.undoRequests.push(structuredClone(undo));
       if (state.failUndos) return json({ error: "We couldn’t save this correction. Your change is kept on this device; please retry.", code: "UNAVAILABLE" }, 503);
@@ -97,7 +119,9 @@ async function sheetFixture(context: BrowserContext) {
     }
     const match = path.match(/^\/api\/sessions\/([^/]+)(?:\/(events|complete))?$/);
     const session = match && state.sessions.get(match[1]);
-    if (!match || !session) return json({ error: "Session not found.", code: "NOT_FOUND" }, 404);
+    if (!match) return json({ error: "Route not found.", code: "NOT_FOUND" }, 404);
+    if (state.sessionReadFailure && !match[2]) return json({ error: "Saved history is temporarily unavailable.", code: state.sessionReadFailure.code }, state.sessionReadFailure.status);
+    if (!session) return json({ error: "This session could not be found. Please retry.", code: "SESSION_NOT_FOUND" }, 404);
     if (!match[2]) return json({ session });
     if (match[2] === "events") {
       state.eventRequests++;
@@ -172,11 +196,112 @@ async function finish(page: Page, intensity: 1 | 2 | 3 = 2) {
   await dialog.getByRole("button", { name: "Save session", exact: true }).click();
 }
 
+function missingSessionRecovery(): Recovery {
+  const sessionId = "00000000-0000-4000-8000-000000000001";
+  const events: MovementEvent[] = Array.from({ length: 47 }, (_, index) => ({
+    id: `00000000-0000-4000-8000-${(index + 2).toString(16).padStart(12, "0")}`,
+    sessionId, type: index >= 41 && index <= 45 ? "rotation" : "kick", quadrant: "lower_right",
+    recordedAt: "2026-12-02T08:01:00.000Z"
+  }));
+  const saved = createRecovery({ id: sessionId, startedAt: "2026-12-02T08:00:00.000Z", completedAt: null, events }, true);
+  return requestCompletion(undoLastMovement(saved, "2026-12-02T08:02:00.000Z"), 2, "2026-12-02T08:03:00.000Z");
+}
+
+async function seedMissingSession(context: BrowserContext, recovery = missingSessionRecovery()) {
+  await context.addInitScript(copy => {
+    const key = "baby-movement-tracker:recovery:v1";
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(copy));
+  }, recovery);
+  return recovery;
+}
+
+test("a missing saved session restores all 41 kicks, 5 rotations and its undo with a separate backup", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  const original = await seedMissingSession(context);
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Restore this session", exact: true })).toBeEnabled();
+  await counts(page, 41, 5);
+  expect(sheet.restoreRequests).toHaveLength(0);
+  expect(sheet.sessions.size).toBe(0);
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download recovery copy", exact: true }).click();
+  expect((await downloadPromise).suggestedFilename()).toBe("movement-tracker-recovery.json");
+  expect(sheet.restoreRequests).toHaveLength(0);
+  await page.getByRole("button", { name: "Restore this session", exact: true }).click();
+  await expect(page.getByText("Session saved to Google Sheets", { exact: true })).toBeVisible();
+  await counts(page, 41, 5);
+  expect(sheet.restoreRequests).toHaveLength(1);
+  expect(sheet.sessions.get(original.session.id)?.events).toHaveLength(46);
+  expect(sheet.sessions.get(original.session.id)?.intensity).toBe(2);
+  expect(sheet.undos.size).toBe(1);
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("baby-movement-tracker:recovery:v1:backup:")).map(key => JSON.parse(localStorage.getItem(key)!)))).toEqual([original]);
+});
+
+test("a lost restore acknowledgement reconciles safely on retry and retains its backup", async ({ page, context }) => {
+  const sheet = await sheetFixture(context); sheet.loseNextRestoreAcknowledgement = true;
+  const original = await seedMissingSession(context);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Restore this session", exact: true }).click();
+  await expect(page.getByText("Restoration confirmation was interrupted. Your backup is kept.")).toBeVisible();
+  await counts(page, 41, 5);
+  await page.getByRole("button", { name: "Retry saving movements", exact: true }).click();
+  await expect(page.getByText("Session saved to Google Sheets", { exact: true })).toBeVisible();
+  expect(sheet.sessions.size).toBe(1);
+  expect(sheet.sessions.get(original.session.id)?.events).toHaveLength(46);
+  expect(sheet.restoreRequests).toHaveLength(1);
+});
+
+test("a failed backup write prevents every restore request and leaves the original records intact", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  const original = await seedMissingSession(context);
+  await context.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key.includes(":backup:")) throw new DOMException("No backup space", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Restore this session", exact: true }).click();
+  await expect(page.getByText(/We couldn’t keep a separate backup/)).toBeVisible();
+  expect(sheet.restoreRequests).toHaveLength(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("baby-movement-tracker:recovery:v1")!))).toEqual(original);
+  await counts(page, 41, 5);
+});
+
+for (const failure of [{ status: 503, code: "UNAVAILABLE" }, { status: 403, code: "ORIGIN_REJECTED" }, { status: 404, code: "NOT_FOUND" }]) {
+  test(`a ${failure.status} ${failure.code} response never offers to recreate a session`, async ({ page, context }) => {
+    const sheet = await sheetFixture(context); sheet.sessionReadFailure = failure;
+    await seedMissingSession(context);
+    await page.goto("/");
+    await expect(page.getByText("Saved history is temporarily unavailable.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Restore this session", exact: true })).toHaveCount(0);
+    expect(sheet.restoreRequests).toHaveLength(0);
+    expect(sheet.sessions.size).toBe(0);
+  });
+}
+
+test("a previously acknowledged movement missing from an existing session is uploaded again with its original ID", async ({ page, context }) => {
+  const sheet = await sheetFixture(context);
+  const recovery = missingSessionRecovery();
+  sheet.sessions.set(recovery.session.id, { ...recovery.session, events: recovery.session.events.slice(0, 2), intensity: null });
+  await seedMissingSession(context, recovery);
+  await page.goto("/");
+  await expect(page.getByText("Session saved to Google Sheets", { exact: true })).toBeVisible();
+  expect(sheet.restoreRequests).toHaveLength(0);
+  expect(sheet.sessions.get(recovery.session.id)?.events.map(event => event.id).sort()).toEqual(recovery.session.events.map(event => event.id).sort());
+  expect(sheet.sessions.get(recovery.session.id)?.intensity).toBe(2);
+  await counts(page, 41, 5);
+});
+
 test("opening the app waits for the centered Start session action before accepting movements", async ({ page, context }) => {
   const sheet = await sheetFixture(context);
   await page.goto("/");
   const startButton = page.locator(".belly-illustration").getByRole("button", { name: "Start session", exact: true });
   await expect(startButton).toBeEnabled();
+  // Workspace moves must not drop utilities used by shared components.
+  await expect(page.locator("p.sr-only")).toHaveCSS("position", "absolute");
+  await expect(page.locator("p.sr-only")).toHaveCSS("width", "1px");
   await expect(page.locator("header").getByRole("heading", { name: "Hi, Sowmya!", exact: true })).toBeVisible();
   await expect(page.locator("header").getByText(/let.s track your little one\./i)).toBeVisible();
   await expect(page.getByText("Movement tracker", { exact: true })).toHaveCount(0);

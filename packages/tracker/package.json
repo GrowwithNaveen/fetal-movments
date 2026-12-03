@@ -1,0 +1,11 @@
+{
+  "name": "@movement/tracker",
+  "version": "1.0.0",
+  "private": true,
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "peerDependencies": {
+    "react": "^19.2.1"
+  }
+}

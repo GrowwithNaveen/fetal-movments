@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createMovementFeedback, readSoundPreference, saveSoundPreference } from "../src/lib/movement-feedback";
+import { createMovementFeedback, readSoundPreference, saveSoundPreference } from "../packages/tracker/src/movement-feedback";
 
 function audioFixture(initialState: AudioContextState = "running") {
   const oscillators: Array<{

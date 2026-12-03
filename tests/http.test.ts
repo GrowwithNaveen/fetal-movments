@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertSameOrigin, readJson } from "../src/lib/server/http";
+import { assertSameOrigin, readJson } from "../apps/personal/src/lib/server/http";
 
 const rejected = expect.objectContaining({ code: "ORIGIN_REJECTED", status: 403 });
 

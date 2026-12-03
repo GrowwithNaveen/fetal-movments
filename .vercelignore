@@ -1,0 +1,7 @@
+archive/
+recovery-backups/
+.taste-skill/
+test-results/
+playwright-report/
+**/.env.local
+**/.env.*.local

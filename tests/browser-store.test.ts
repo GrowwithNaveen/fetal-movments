@@ -1,0 +1,63 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createBrowserStore, DEMO_HISTORY_KEY, DEMO_RECOVERY_KEY } from "../apps/public/src/lib/browser-store";
+import type { MovementEvent, MovementUndo } from "../packages/tracker/src/types";
+import { RECOVERY_KEY } from "../packages/tracker/src/recovery";
+
+const input = { id: "demo-session", startedAt: "2026-12-03T04:00:00.000Z" };
+const event: MovementEvent = { id: "demo-kick", sessionId: input.id, type: "kick", quadrant: "upper_right", recordedAt: "2026-12-03T04:01:00.000Z" };
+const undo: MovementUndo = { event, undoneAt: "2026-12-03T04:02:00.000Z" };
+
+describe("public browser store", () => {
+  let data: Map<string, string>;
+  let store: ReturnType<typeof createBrowserStore>;
+  beforeEach(() => {
+    data = new Map();
+    store = createBrowserStore(() => ({ getItem: key => data.get(key) ?? null, setItem: (key, value) => { data.set(key, value); } }));
+  });
+  it("keeps demo records separate from the personal recovery key", async () => {
+    data.set(RECOVERY_KEY, "personal recovery must stay untouched");
+    expect(DEMO_RECOVERY_KEY).not.toBe(RECOVERY_KEY);
+    await store.createSession(input);
+    await store.addMovement(event);
+    expect(data.get(RECOVERY_KEY)).toBe("personal recovery must stay untouched");
+    expect(data.has(DEMO_HISTORY_KEY)).toBe(true);
+    const otherStore = createBrowserStore(() => ({ getItem: () => null, setItem: () => {} }));
+    expect(await otherStore.listSessions()).toEqual([]);
+  });
+  it("retries session and event saves without duplicating records", async () => {
+    await store.createSession(input); await store.createSession(input);
+    await store.addMovement(event); await store.addMovement(event);
+    expect(await store.listSessions()).toHaveLength(1);
+    expect((await store.getSession(input.id)).events).toEqual([event]);
+    await expect(store.addMovement({ ...event, type: "rotation" })).rejects.toThrow("already in use");
+  });
+  it.each(["kick", "rotation"] as const)("keeps an undone %s removed after late uploads and repeated corrections", async type => {
+    await store.createSession(input);
+    const movement = { ...event, type };
+    const correction = { ...undo, event: movement };
+    await store.undoMovement(correction);
+    await store.addMovement(movement);
+    expect(await store.undoMovement(correction)).toEqual(correction);
+    expect((await store.getSession(input.id)).events).toEqual([]);
+    expect((await store.getSession(input.id)).undoneEventIds).toEqual([event.id]);
+  });
+  it("completes a corrected session with intensity and rejects later movements", async () => {
+    await store.createSession(input); await store.addMovement(event); await store.undoMovement(undo);
+    const completion = { intensity: 2 as const, completedAt: "2026-12-03T04:03:00.000Z" };
+    const session = await store.completeSession(input.id, completion);
+    expect(session).toMatchObject({ ...completion, events: [], undoneEventIds: [event.id] });
+    expect(await store.completeSession(input.id, completion)).toEqual(session);
+    await expect(store.addMovement({ ...event, id: "late-movement" })).rejects.toThrow("already complete");
+  });
+  it("requires intensity and preserves malformed history rather than replacing it", async () => {
+    await store.createSession(input);
+    await expect(store.completeSession(input.id, { completedAt: "2026-12-03T04:03:00.000Z" })).rejects.toThrow("intensity");
+    data.set(DEMO_HISTORY_KEY, '{"version":99}');
+    await expect(store.createSession(input)).rejects.toThrow("left untouched");
+    expect(data.get(DEMO_HISTORY_KEY)).toBe('{"version":99}');
+  });
+  it("does not acknowledge a session when browser storage fails", async () => {
+    const blocked = createBrowserStore(() => ({ getItem: () => null, setItem: () => { throw new Error("Storage blocked"); } }));
+    await expect(blocked.createSession(input)).rejects.toThrow("Storage blocked");
+  });
+});

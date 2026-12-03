@@ -1,24 +1,27 @@
 {
-  "name": "baby-movement-tracker",
+  "name": "movement-tracker-workspace",
   "version": "1.0.0",
   "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "dev": "next dev --hostname 127.0.0.1",
-    "build": "next build",
-    "start": "next start --hostname 127.0.0.1",
-    "typecheck": "tsc --noEmit",
+    "dev": "npm run dev --workspace @movement/personal",
+    "dev:personal": "npm run dev --workspace @movement/personal",
+    "dev:public": "npm run dev --workspace @movement/public",
+    "build": "npm run build:personal",
+    "build:personal": "npm run build --workspace @movement/personal",
+    "build:public": "npm run build --workspace @movement/public",
+    "build:all": "npm run build --workspaces --if-present",
+    "start": "npm run start --workspace @movement/personal",
+    "start:public": "npm run start --workspace @movement/public",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "playwright test"
-  },
-  "dependencies": {
-    "@fontsource/nunito": "^5.3.0",
-    "google-auth-library": "^10.5.0",
-    "lucide-react": "^0.562.0",
-    "next": "^16.0.7",
-    "react": "^19.2.1",
-    "react-dom": "^19.2.1",
-    "recharts": "^3.5.1",
-    "server-only": "^0.0.1"
+    "test:e2e": "playwright test --project personal",
+    "test:e2e:public": "playwright test --project public",
+    "test:e2e:all": "playwright test",
+    "recover:session": "node --conditions=react-server scripts/recover-session.cjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.57.0",

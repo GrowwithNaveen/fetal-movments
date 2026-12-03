@@ -1,12 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { acknowledgeEvent, acknowledgeUndo, addMovement, createRecovery, hasPendingRecovery, isMovementUndo, mergeRemoteSession, parseRecovery, pendingEvents, pendingUndos, requestCompletion, assertCompletionIntensity, assertCompletionUndos, undoLastMovement } from "../src/lib/recovery";
-import type { MovementEvent, Session } from "../src/lib/types";
+import { acknowledgeEvent, acknowledgeUndo, addMovement, createRecovery, hasPendingRecovery, isMovementUndo, mergeRemoteSession, parseRecovery, pendingEvents, pendingUndos, requestCompletion, assertCompletionIntensity, assertCompletionUndos, undoLastMovement } from "../packages/tracker/src/recovery";
+import type { MovementEvent, Session } from "../packages/tracker/src/types";
 
 const session: Session = { id: "session-one", startedAt: "2026-12-02T08:00:00.000Z", completedAt: null, events: [] };
 const first: MovementEvent = { id: "event-one", sessionId: session.id, type: "kick", quadrant: "upper_left", recordedAt: "2026-12-02T08:01:00.000Z" };
 const second: MovementEvent = { ...first, id: "event-two", type: "rotation", quadrant: "lower_right", recordedAt: "2026-12-02T08:02:00.000Z" };
 
 describe("the temporary recovery outbox", () => {
+  it("requeues previously acknowledged movements that are missing from an active server session", () => {
+    const local = createRecovery({ ...session, events: [first, second] }, true);
+    const reconciled = mergeRemoteSession(local, { ...session, events: [second] });
+    expect(reconciled.session.events).toEqual([first, second]);
+    expect(pendingEvents(reconciled)).toEqual([first]);
+    expect(local.savedEventIds).toEqual([first.id, second.id]);
+  });
+
+  it("does not overwrite a local movement or session with conflicting remote data", () => {
+    const local = createRecovery({ ...session, events: [first] }, true);
+    expect(() => mergeRemoteSession(local, { ...session, events: [{ ...first, type: "rotation" }] })).toThrow("differs");
+    expect(() => mergeRemoteSession(local, { ...session, startedAt: "2026-12-02T07:00:00.000Z" })).toThrow("different start time");
+    expect(local.session.events).toEqual([first]);
+  });
   it("survives refresh with pending events and completion intent intact", () => {
     const queued = { ...addMovement(addMovement(createRecovery(session), first), second), completionRequestedAt: "2026-12-02T08:03:00.000Z" };
     const restored = parseRecovery(JSON.stringify(queued));

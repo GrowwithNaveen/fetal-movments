@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizePrivateKey } from "../src/lib/server/private-key";
-import { EVENT_HEADERS, SESSION_HEADERS, UNDO_HEADERS } from "../src/lib/server/sheets-store";
+import { normalizePrivateKey } from "../apps/personal/src/lib/server/private-key";
+import { EVENT_HEADERS, SESSION_HEADERS, UNDO_HEADERS } from "../apps/personal/src/lib/server/sheets-store";
 
 const { getAccessToken, jwtOptions } = vi.hoisted(() => ({ getAccessToken: vi.fn(), jwtOptions: vi.fn() }));
 vi.mock("server-only", () => ({}));
@@ -72,7 +72,7 @@ describe("Google Sheets connection failures", () => {
   });
 
   async function listSessions() {
-    const { getSheetsStore } = await import("../src/lib/server/google-sheets");
+    const { getSheetsStore } = await import("../apps/personal/src/lib/server/google-sheets");
     return getSheetsStore().listSessions();
   }
 

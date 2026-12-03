@@ -1,0 +1,19 @@
+{
+  "name": "@movement/ui",
+  "version": "1.0.0",
+  "private": true,
+  "exports": {
+    "./styles.css": "./src/styles.css",
+    "./fonts.css": "./src/fonts.css",
+    "./*": "./src/*.tsx"
+  },
+  "peerDependencies": {
+    "react": "^19.2.1"
+  },
+  "dependencies": {
+    "@fontsource/nunito": "^5.3.0",
+    "lucide-react": "^0.562.0",
+    "recharts": "^3.5.1",
+    "@movement/tracker": "1.0.0"
+  }
+}
