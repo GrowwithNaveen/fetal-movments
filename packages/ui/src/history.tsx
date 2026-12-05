@@ -10,7 +10,7 @@ import { formatSessionDuration, formatTime } from "./session-time";
 
 import type { TrackerStore } from "@movement/tracker/store";
 
-export function History({ store, onSelect }: { store: TrackerStore; onSelect: (session: Session) => void }) {
+export function History({ store, onSelect, sessionLabel }: { store: TrackerStore; onSelect: (session: Session) => void; sessionLabel?: (session: Session) => string | undefined }) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +63,7 @@ export function History({ store, onSelect }: { store: TrackerStore; onSelect: (s
             const counts = countMovements(session.events);
             const duration = formatSessionDuration(session);
             return <div className="session-list-item" key={session.id}><button className="session-row" onClick={() => onSelect(session)}>
-              <span><strong>{new Date(session.startedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</strong><span className="session-time">{formatTime(session.startedAt)}</span>{duration && <span className="session-duration" aria-label={`Session duration: ${duration}`}><Clock3 size={13} aria-hidden="true" />{duration}</span>}</span>
+              <span>{sessionLabel?.(session) && <span className="session-source-label">{sessionLabel(session)}</span>}<strong>{new Date(session.startedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</strong><span className="session-time">{formatTime(session.startedAt)}</span>{duration && <span className="session-duration" aria-label={`Session duration: ${duration}`}><Clock3 size={13} aria-hidden="true" />{duration}</span>}</span>
               <span className="session-row-counts"><span className="kick-ink">{counts.kicks} {counts.kicks === 1 ? "kick" : "kicks"}</span><span className="rotation-ink">{counts.rotations} {counts.rotations === 1 ? "rotation" : "rotations"}</span>{session.intensity != null && <SessionIntensityBadge intensity={session.intensity} compact />}</span><ChevronRight size={17} />
             </button><button className="delete-session-button" aria-label={`Delete session from ${new Date(session.startedAt).toLocaleDateString()} at ${formatTime(session.startedAt)}`} onClick={() => { setDeleting(session); setDeleteNotice(""); }}><Trash2 size={17} strokeWidth={1.6} aria-hidden="true" /></button></div>;
           })}

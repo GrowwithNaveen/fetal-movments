@@ -1,6 +1,7 @@
 import { assertCompletedUpload, isMovement, isMovementUndo, isSession, parseRecovery, type Recovery } from "@movement/tracker/recovery";
 import { isSessionIntensity, type MovementEvent, type MovementUndo, type Session } from "@movement/tracker/types";
 import { TrackerStoreError, type TrackerStore } from "@movement/tracker/store";
+import { createSampleSessions } from "./sample-sessions";
 
 export const DEMO_HISTORY_KEY = "movement-tracker:public-demo:history:v1";
 export const DEMO_RECOVERY_KEY = "movement-tracker:public-demo:recovery:v1";
@@ -12,10 +13,10 @@ type BrowserStorage = Pick<Storage, "getItem" | "setItem">;
 /** Browser-only, with no API calls, credentials, or personal app imports.
  * Storage access is deferred until a client interaction, never during SSR.
  */
-export function createBrowserStore(storage: () => BrowserStorage = () => window.localStorage): TrackerStore {
+export function createBrowserStore(storage: () => BrowserStorage = () => window.localStorage, includeSamples = false): TrackerStore {
   function read(): DemoData {
     const value = storage().getItem(DEMO_HISTORY_KEY);
-    if (!value) return { version: 1, sessions: [], undos: [] };
+    if (!value) return { version: 1, sessions: includeSamples ? createSampleSessions() : [], undos: [] };
     const data = JSON.parse(value) as DemoData;
     if (data.version !== 1 || !Array.isArray(data.sessions) || !data.sessions.every(isSession) ||
       !Array.isArray(data.undos) || !data.undos.every(isMovementUndo) || (data.deletedSessionIds !== undefined && (!Array.isArray(data.deletedSessionIds) || !data.deletedSessionIds.every(id => typeof id === "string")))) {

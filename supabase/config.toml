@@ -1,0 +1,10 @@
+# Database tooling only. No hosted project is linked and no auth settings are pushed.
+project_id = "movement-tracker"
+
+[db.migrations]
+enabled = true
+schema_paths = []
+
+[db.seed]
+enabled = false
+sql_paths = []

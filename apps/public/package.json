@@ -9,11 +9,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@movement/tracker": "1.0.0",
+    "@movement/ui": "1.0.0",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.0",
+    "lucide-react": "^0.562.0",
     "next": "^16.0.7",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
-    "@movement/ui": "1.0.0",
-    "@movement/tracker": "1.0.0"
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.17",

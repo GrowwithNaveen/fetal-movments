@@ -63,13 +63,25 @@ remain present when either app builds from its own directory. Both apps load
 the same shared font and CSS entry points. App-route icons are small Next.js
 metadata files in each app rather than cross-app route imports.
 
-## Future Supabase work
+## Public Supabase accounts
 
-Add authentication and an account-aware store only under apps/public. Enforce
-database ownership with RLS, namespace recovery by user ID, and handle pending
-records before sign-out or account changes. Public demo persistence must stay
-separate. Adding Supabase environment variables alone does not enable cloud
-storage in the current browser-only starter.
+The public app now has a welcome route `/`, browser-only tracker `/demo`, and
+Google sign-in route `/login` and a server-verified account tracker at `/app`.
+Fresh demo history includes three fictional, individually labelled
+sessions; existing browser history is not replaced or silently seeded.
+Reset removes only known demo history/recovery/submission keys after confirmation
+and while holding the same demo recording lock. Cancelling reset remounts the
+tracker with its draft intact. Demo and landing routes do not initialize Auth
+or make Supabase calls.
+
+Authentication and the account store live only in apps/public. Cookie-based PKCE
+and Next.js Proxy handle login/refresh; protected pages verify the user again.
+RLS and authenticated-only RPCs enforce cloud ownership. Recovery and locks are
+namespaced by Supabase host and user ID. Each RPC verifies and pins the owner's
+token, preventing a concurrent account switch from changing an outbox's owner.
+Sign-out leaves drafts and pending uploads on-device for their original account.
+The migration under supabase creates completed-session storage, atomic submission,
+immutable retries and recoverable deletion. No personal records are migrated.
 
 ## Release boundaries
 

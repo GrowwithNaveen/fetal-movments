@@ -1,4 +1,68 @@
-# Current release verification — 3 December 2026
+# Approved mobile demo onboarding — local verification, 4 December 2026
+
+- Welcome is a single-column mobile app screen at all widths, with concise copy,
+  the existing belly illustration, kick/rotation icons and a full-width Try demo.
+- Demo opens in Ready when you are; Start session stays centered in the belly.
+  Starting switches to Where did you feel it? and reveals the tracking actions.
+- Seven public browser scenarios pass, including 320px/390px welcome-to-ready-to-active
+  checks, minimum CTA target size, no horizontal overflow, visible completion,
+  exact recovery across reload, notes, Undo, history, deletion and reset.
+- TypeScript, 157 unit/backend tests and both app production builds pass.
+  Two targeted personal browser regressions also pass with intercepted APIs.
+- All five account browser scenarios pass against local Auth/PostgREST fixtures,
+  preserving sign-in, account switching, upload retries, cookie refresh and guards.
+- Public-only CSS scopes the new layout; shared tracking state/styles are unchanged.
+  Optional heading/message overrides keep personal and account copy defaults intact.
+  Existing sign-in integration files and private data adapters are preserved.
+- No Google Sheets or hosted Supabase records are modified by these tests.
+  No code is pushed or deployed. Generic marketing-layout conventions remain
+  documented in the ignored visual-review notes; the user-approved portrait app
+  design is retained instead of replacing it with full-screen desktop sections.
+
+# Public Google accounts — local verification, 4 December 2026
+
+- TypeScript and both production builds pass. 157 unit/backend tests pass across
+  seven files; the independent migration suite passes 56 PostgreSQL checks.
+- The production-build browser suite passes 33 scenarios (28 personal, 5 public).
+  Five additional account scenarios pass against isolated local Auth/PostgREST
+  fixtures: PKCE/cookies, completion with notes and Undo, reload and soft deletion,
+  account switching with retained drafts, failed-upload retry, cookie refresh,
+  private-page guards and cross-site sign-in rejection.
+- Read-only checks on `baby-movement` verify the applied migration, RLS ownership,
+  restricted direct writes and authenticated-only RPC execution. Real Google
+  sign-in and a real hosted save/reload were also verified from localhost.
+- Only a clearly labelled fictional connection-test session was uploaded. Its
+  counts, intensity and note reloaded correctly; soft deletion then left visible
+  account history empty while retaining the original rows for recovery.
+- Two-account isolation is covered by SQL and local browser fixtures; the hosted
+  check used one real Google account. Mobile and desktop sign-in layouts were
+  reviewed separately. The demo remains browser-only with separate storage.
+- No personal app source was changed for this integration and Google Sheets were
+  not accessed. No GitHub push or Vercel deployment was performed.
+
+# Public demo stage one — local verification, 3 December 2026
+
+- Both app builds and TypeScript checks pass.
+- 149 unit/backend tests pass across six files.
+- 33 browser scenarios pass on the local apps: 28 personal and 5 public.
+- Public tests cover entry navigation, account status/redirect, fictional sample
+  labels, shared recording, notes, Undo, completion and deletion, reset confirmation,
+  retained drafts when reset is cancelled, cross-tab reset blocking, and personal/account
+  storage isolation. Demo tracking tests verify zero backend API requests.
+- No Google Sheet records are read or mutated by the public implementation.
+  Personal browser tests use intercepted API fixtures. No code has been published
+  as part of this stage.
+- Public entry performance check has no failures: approximately 221 KiB total
+  initial transfer and zero measured layout shift. JavaScript parse size retains
+  a warning. Demo route prefetch is disabled on entry links so the tracker/chart
+  bundle loads when requested.
+- Visual review retains the established centered app shell. The generic marketing
+  layout gate remains open on full-screen-section, animation and container-grid
+  conventions; it is not reported as passing. Mobile text contrast and edge
+  alignment findings were fixed. The standalone multi-width layout checker hit
+  an internal error; responsive captures were reviewed separately.
+
+# Previous release verification — 3 December 2026
 
 - TypeScript passes for both apps, shared packages and tests.
 - 143 unit/backend tests pass across six files.

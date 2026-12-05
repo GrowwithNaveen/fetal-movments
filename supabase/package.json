@@ -1,0 +1,13 @@
+{
+  "name": "movement-database-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/migration-check.mjs",
+    "db": "supabase --workdir .."
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "supabase": "3.5.0"
+  }
+}

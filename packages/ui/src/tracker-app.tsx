@@ -17,6 +17,11 @@ import type { TrackerOptions } from "@movement/tracker/store";
 
 interface TrackerCopy {
   greeting: string;
+  /** Optional app-specific onboarding copy; existing personal/account defaults stay the same. */
+  readyHeading?: string;
+  activeHeading?: string;
+  readyMessage?: string;
+  activeMessage?: string;
   summaryIntro: string;
   savedMessage: string;
   setupTitle: string;
@@ -26,7 +31,7 @@ interface TrackerCopy {
 
 type View = "tracking" | "history" | "summary";
 
-export function TrackerApp({ copy, banner, ...options }: TrackerOptions & { copy: TrackerCopy; banner?: ReactNode }) {
+export function TrackerApp({ copy, banner, sessionLabel, ...options }: TrackerOptions & { copy: TrackerCopy; banner?: ReactNode; sessionLabel?: (session: Session) => string | undefined }) {
   const tracker = useTracker(options);
   const feedback = useMovementFeedback();
   const [view, setView] = useState<View>("tracking");
@@ -89,7 +94,7 @@ export function TrackerApp({ copy, banner, ...options }: TrackerOptions & { copy
     <a className="skip-link" href="#main-content">Skip to tracker</a>
     {banner}
     <header className="app-header">
-      {view === "tracking" ? <div className="header-welcome"><h1 id="tracking-heading">{copy.greeting}</h1><p>{active ? "Where did you feel it?" : "Let’s track your little one."}</p></div> : <button className="back-button" onClick={back}><ArrowLeft size={19} />{summaryFromHistory && view === "summary" ? "History" : "Back"}</button>}
+      {view === "tracking" ? <div className="header-welcome"><h1 id="tracking-heading">{active ? copy.activeHeading ?? copy.greeting : copy.readyHeading ?? copy.greeting}</h1><p>{active ? copy.activeMessage ?? "Where did you feel it?" : copy.readyMessage ?? "Let’s track your little one."}</p></div> : <button className="back-button" onClick={back}><ArrowLeft size={19} />{summaryFromHistory && view === "summary" ? "History" : "Back"}</button>}
       <div className="header-actions">
         <button className="icon-button" aria-label={feedback.soundEnabled ? "Mute movement sounds" : "Enable movement sounds"} aria-pressed={feedback.soundEnabled} onClick={feedback.toggleSound}>
           {feedback.soundEnabled ? <Volume2 size={20} strokeWidth={1.6} /> : <VolumeX size={20} strokeWidth={1.6} />}
@@ -146,9 +151,10 @@ export function TrackerApp({ copy, banner, ...options }: TrackerOptions & { copy
           </>}
         </>}
       </section>}
-      {view === "history" && <History store={options.store} onSelect={(session) => { setSummary(session); setSummaryFromHistory(true); setView("summary"); }} />}
+      {view === "history" && <History store={options.store} sessionLabel={sessionLabel} onSelect={(session) => { setSummary(session); setSummaryFromHistory(true); setView("summary"); }} />}
       {view === "summary" && summary && <section className="summary-content view-enter" aria-labelledby="summary-heading">
         <div className="view-heading summary-heading">
+          {sessionLabel?.(summary) && <span className="session-source-label">{sessionLabel(summary)}</span>}
           <span className="summary-heart"><Heart size={25} strokeWidth={1.6} /></span>
           <h1 id="summary-heading">Lovely, little moments.</h1>
           <p>{copy.summaryIntro}</p>
@@ -159,7 +165,7 @@ export function TrackerApp({ copy, banner, ...options }: TrackerOptions & { copy
         <MovementCounters counts={countMovements(summary.events)} />
         {summary.intensity != null && <SessionIntensityBadge intensity={summary.intensity} />}
         {summary.notes && <section className="summary-notes" aria-label="Session notes"><h2>Notes</h2><p>{summary.notes}</p></section>}
-        <div className="summary-saved"><Check size={15} />{copy.savedMessage}</div>
+        <div className="summary-saved"><Check size={15} />{sessionLabel?.(summary) ? "Fictional demo session" : copy.savedMessage}</div>
         <button className="primary-button" disabled={blocked} onClick={tracker.session ? () => setView("tracking") : startNewSession}>{tracker.session ? "Return to Current Session" : "Start new session"}<Heart size={18} /></button>
       </section>}
       {intensityPrompt && active && (!tracker.completing || tracker.needsIntensity) && <SessionIntensityPrompt initialNotes={tracker.session?.notes} onNotesChange={tracker.updateNotes} onCancel={() => setIntensityPrompt(false)} onSave={(intensity, notes) => { setIntensityPrompt(false); void tracker.completeSession(intensity, notes); }} disabled={blocked} error={tracker.storageError} />}

@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 
-export function ConfirmSessionAction({ title, children, confirmLabel, onConfirm, onCancel }: {
+export function ConfirmSessionAction({ title, children, confirmLabel, cancelLabel = "Keep session", onConfirm, onCancel }: {
   title: string; children: ReactNode; confirmLabel: string;
-  onConfirm: () => Promise<void>; onCancel: () => void;
+  onConfirm: () => Promise<void>; onCancel: () => void; cancelLabel?: string;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -32,6 +32,6 @@ export function ConfirmSessionAction({ title, children, confirmLabel, onConfirm,
       try { await onConfirm(); }
       catch (cause) { setError(cause instanceof Error ? cause.message : "We couldn’t confirm this action. Please retry."); setBusy(false); }
     }}>{busy && <LoaderCircle size={17} className="spin" />}{busy ? "Please wait…" : confirmLabel}</button>
-    <button ref={cancelRef} className="keep-tracking" disabled={busy} onClick={onCancel}>Keep session</button>
+    <button ref={cancelRef} className="keep-tracking" disabled={busy} onClick={onCancel}>{cancelLabel}</button>
   </dialog>;
 }

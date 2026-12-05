@@ -1,8 +1,9 @@
 # Baby Movement Tracker
 
 Two independently runnable apps share one tracking experience. Sowmya’s personal
-app continues using Google Sheets. The public app is a separate, browser-only
-demo starter, ready for a later Supabase account integration.
+app continues using Google Sheets. The public app has its own entry screen,
+browser-only demo with labelled fictional history, and Google sign-in with private
+Supabase account history.
 
 ## Structure
 
@@ -72,8 +73,10 @@ The personal app preserves its greeting, original browser recovery keys, HTTP
 legacy routes and saved history. Completion uploads the full session in one atomic
 Google Sheets batch. Sessions adds notes in column O and deleted_at in column P;
 existing A:N values and formulas are retained. The public demo
-has generic copy, an explicit browser-only notice and separate storage keys.
-It has no login, Supabase connection or shared personal records yet.
+has generic copy, an entry screen, three labelled fictional sample sessions,
+confirmed Reset demo and separate storage keys. Signed-in public accounts use
+Supabase with owner-scoped recovery and completion-only cloud uploads. Neither
+public mode accesses personal records or Google Sheets.
 
 See [personal setup and data recovery](apps/personal/README.md),
 [public demo scope](apps/public/README.md),
